@@ -1,0 +1,3 @@
+# Local GNU builds (no Visual Studio): GNU ld crashes with llvm-dlltool import libs, so link with LLD.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-Clinker=rust-lld", "-Clinker-flavor=ld.lld", "-Clink-self-contained=yes"]
