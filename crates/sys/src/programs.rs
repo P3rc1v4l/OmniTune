@@ -71,7 +71,7 @@ fn app_item(a: &App) -> Item {
     }
     let mut actions = Vec::new();
     if a.protected.is_none() {
-        actions.extend([Action::Uninstall, Action::Leftovers]);
+        actions.push(Action::Uninstall);
     }
     if a.winget.is_some() && a.protected.is_none() {
         actions.push(Action::Reinstall);

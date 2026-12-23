@@ -35,13 +35,11 @@ pub enum Action {
     Clean,
     Uninstall,
     Reinstall,
-    Leftovers,
     Remove,
     Enable,
     Disable,
     Apply,
     Revert,
-    Repair,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

@@ -58,6 +58,8 @@ pub struct Running {
     pub step: String,
     pub dry_run: bool,
     pub cancelling: bool,
+    /// Apps being uninstalled; their leftovers are searched afterwards.
+    pub uninstalling: Vec<String>,
 }
 
 pub struct Confirm {
@@ -87,6 +89,7 @@ pub struct App {
     pub queue: VecDeque<(Job, bool)>,
     pub confirm: Option<Confirm>,
     pub leftovers: Option<Leftovers>,
+    pub leftover_queue: VecDeque<String>,
     pub last_report: Option<(String, Report)>,
     pub log: Vec<(Level, String)>,
     pub show_log: bool,
@@ -119,6 +122,7 @@ impl App {
             queue: VecDeque::new(),
             confirm: None,
             leftovers: None,
+            leftover_queue: VecDeque::new(),
             last_report: None,
             log: Vec::new(),
             show_log: false,
@@ -169,11 +173,15 @@ impl App {
 
     fn start(&mut self, job: Job, dry_run: bool) {
         let (module, title) = omni_sys::dispatch::title(&job);
+        let uninstalling = match &job {
+            Job::Uninstall { ids } if !dry_run => ids.clone(),
+            _ => Vec::new(),
+        };
         let title = title.get(self.lang).to_string();
         self.log.clear();
         self.last_report = None;
         let seq = self.runner.start(job, dry_run);
-        self.running = Some(Running { seq, title, module, fraction: None, step: String::new(), dry_run, cancelling: false });
+        self.running = Some(Running { seq, title, module, fraction: None, step: String::new(), dry_run, cancelling: false, uninstalling });
     }
 
     pub fn item_title(&self, module: Module, id: &str) -> String {
@@ -202,10 +210,6 @@ impl App {
             Action::Revert => ask(self, format!("{} ({n})", tr!(self, "Zurücknehmen", "Revert")), vec![Job::RevertTweaks { ids }], false),
             Action::Remove => ask(self, tr!(self, "Autostart-Eintrag entfernen", "Remove startup entry").to_string(), vec![Job::RemoveStartup { id: first }], true),
             Action::Reinstall => ask(self, tr!(self, "Neu installieren", "Reinstall").to_string(), vec![Job::Reinstall { id: first }], false),
-            Action::Leftovers => {
-                self.leftovers = Some(Leftovers { app_id: first.clone(), result: None, selected: HashSet::new() });
-                self.runner.leftovers(first);
-            }
             Action::Enable | Action::Disable => {
                 self.run(Job::SetStartup { id: first, enabled: action == Action::Enable })
             }
@@ -217,7 +221,16 @@ impl App {
                 }
                 self.save_machine(settings);
             }
-            Action::Repair => {}
+        }
+    }
+
+    /// Looks for leftovers of the next uninstalled app; the dialog opens only if there are some.
+    pub fn next_leftovers(&mut self) {
+        if self.leftovers.is_none()
+            && let Some(app_id) = self.leftover_queue.pop_front()
+        {
+            self.leftovers = Some(Leftovers { app_id: app_id.clone(), result: None, selected: HashSet::new() });
+            self.runner.leftovers(app_id);
         }
     }
 
@@ -250,7 +263,13 @@ impl App {
                 Msg::Leftovers { app_id, result } => {
                     if let Some(l) = self.leftovers.as_mut().filter(|l| l.app_id == app_id) {
                         l.selected = result.items.iter().filter(|i| i.preselect).map(|i| i.id.clone()).collect();
-                        l.result = Some(result);
+                        if result.items.is_empty() {
+                            // Nothing left behind (or still installed): no dialog needed.
+                            self.leftovers = None;
+                            self.next_leftovers();
+                        } else {
+                            l.result = Some(result);
+                        }
                     }
                 }
                 Msg::Event { seq, event } => {
@@ -295,6 +314,8 @@ impl App {
                         self.history = history::list(200);
                         self.history_index = 0;
                     }
+                    self.leftover_queue.extend(r.uninstalling);
+                    self.next_leftovers();
                     if let Some((job, dry_run)) = self.queue.pop_front() {
                         self.start(job, dry_run);
                     }

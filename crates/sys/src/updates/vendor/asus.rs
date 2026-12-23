@@ -301,9 +301,7 @@ fn decide<'a>(files: &[&'a File], installed: &[Installed]) -> Option<(Kind, &'a 
         if compare(&f.version, &best.version) == Some(Ordering::Greater) {
             return Some((Kind::Newer, f, best.version.clone()));
         }
-        if skipped.is_none() {
-            return None;
-        }
+        skipped?;
         break;
     }
     // Not comparable: only worth a hint when the file is clearly newer than the driver date.

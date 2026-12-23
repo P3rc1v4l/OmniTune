@@ -44,7 +44,7 @@ pub fn decode(bytes: &[u8]) -> String {
     let nuls = bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
     if bytes.len() >= 2 && nuls > bytes.len() / 4 {
         let units: Vec<u16> =
-            bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         return String::from_utf16_lossy(&units).replace('\u{feff}', "");
     }
     match std::str::from_utf8(bytes) {

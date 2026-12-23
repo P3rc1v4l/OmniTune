@@ -278,7 +278,7 @@ fn parse(buf: &[u8], out: &mut Vec<Entry>) {
         };
         let Some(raw) = rec.get(68..68 + len as usize) else { return };
         let name: Vec<u16> =
-            raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let dots = name == [46u16] || name == [46u16, 46];
         if !dots && !name.is_empty() {
             out.push(Entry { name, attrs, size, newest: created.max(written) });

@@ -156,7 +156,7 @@ fn present(app: &App) -> bool {
             let _com = common::Com::init();
             apps::packages().map_or(true, |list| {
                 list.iter().any(|p| {
-                    p.Id().and_then(|i| i.FullName()).is_ok_and(|n| n.to_string() == *full)
+                    p.Id().and_then(|i| i.FullName()).is_ok_and(|n| n == full.as_str())
                 })
             })
         }
@@ -207,7 +207,7 @@ fn run_step(app: &App, step: &Step, as_user: bool) -> Result<Exit, Text> {
             let _com = common::Com::init();
             let removed = apps::package_manager()
                 .and_then(|m| m.RemovePackageAsync(&windows::core::HSTRING::from(full.as_str())))
-                .and_then(|op| op.get())
+                .and_then(|op| op.join())
                 .map_err(|e| Text::raw(e.message()))?;
             let code = removed.ExtendedErrorCode().map_or(0, |c| c.0);
             Ok(Exit { code, timed_out: false })

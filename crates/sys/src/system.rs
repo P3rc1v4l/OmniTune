@@ -33,6 +33,9 @@ use crate::{paths, proc};
 mod restore;
 mod wmi;
 
+/// Time of the last reading and (received, sent) bytes per interface.
+type NetSample = (Instant, HashMap<u64, (u64, u64)>);
+
 #[derive(Clone, Debug, Default)]
 pub struct Disk {
     /// "C:"
@@ -61,7 +64,7 @@ pub struct Sampler {
     /// Idle and total processor time of the previous sample.
     cpu: Option<(u64, u64)>,
     /// Received and sent bytes per adapter (LUID).
-    net: Option<(Instant, HashMap<u64, (u64, u64)>)>,
+    net: Option<NetSample>,
 }
 
 impl Sampler {

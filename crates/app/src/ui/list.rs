@@ -19,13 +19,11 @@ pub fn action_label(lang: Lang, a: Action) -> &'static str {
         Action::Clean => if de { "Bereinigen" } else { "Clean" },
         Action::Uninstall => if de { "Deinstallieren" } else { "Uninstall" },
         Action::Reinstall => if de { "Neu installieren" } else { "Reinstall" },
-        Action::Leftovers => if de { "Reste suchen" } else { "Find leftovers" },
         Action::Remove => if de { "Entfernen" } else { "Remove" },
         Action::Enable => if de { "Aktivieren" } else { "Enable" },
         Action::Disable => if de { "Deaktivieren" } else { "Disable" },
         Action::Apply => if de { "Anwenden" } else { "Apply" },
         Action::Revert => if de { "Zurücknehmen" } else { "Revert" },
-        Action::Repair => if de { "Reparieren" } else { "Repair" },
     }
 }
 
@@ -361,7 +359,8 @@ pub fn detail_panel(app: &mut App, ui: &mut Ui, p: &Palette) {
 
 pub fn leftover_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
     let lang = app.lang;
-    let Some(l) = app.leftovers.as_mut() else { return };
+    // Stay out of the way until the search found something.
+    let Some(l) = app.leftovers.as_mut().filter(|l| l.result.is_some()) else { return };
     let mut decided = None;
     let modal = egui::Modal::new(egui::Id::unique("leftovers")).backdrop_color(p.veil).show(ctx, |ui| {
         ui.set_width(560.0);
@@ -410,8 +409,10 @@ pub fn leftover_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
     }
     if let Some(yes) = decided
         && let Some(l) = app.leftovers.take()
-        && yes
     {
-        app.run(Job::RemoveLeftovers { app_id: l.app_id, ids: l.selected.into_iter().collect() });
+        if yes {
+            app.run(Job::RemoveLeftovers { app_id: l.app_id, ids: l.selected.into_iter().collect() });
+        }
+        app.next_leftovers();
     }
 }

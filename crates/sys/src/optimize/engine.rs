@@ -123,11 +123,10 @@ impl Env {
             let e = e.to_string();
             t!("Vorheriger Zustand nicht speicherbar: {e}", "Cannot store the previous state: {e}")
         };
-        if self.harden && path == self.machine_state {
-            if let Some(dir) = path.parent() {
+        if self.harden && path == self.machine_state
+            && let Some(dir) = path.parent() {
                 crate::store::harden(dir).map_err(fail)?;
             }
-        }
         crate::store::write_json(path, state).map_err(fail)
     }
 }

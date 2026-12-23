@@ -485,11 +485,10 @@ fn suspicious_autoruns() -> Vec<(String, String)> {
         }
     }
     if let Ok(key) = LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon") {
-        if let Ok(shell) = key.get_string("Shell") {
-            if !shell.trim().eq_ignore_ascii_case("explorer.exe") {
+        if let Ok(shell) = key.get_string("Shell")
+            && !shell.trim().eq_ignore_ascii_case("explorer.exe") {
                 out.push(("Winlogon Shell".into(), short(shell)));
             }
-        }
         if let Ok(init) = key.get_string("Userinit") {
             let expected = format!(r"{}\userinit.exe", crate::paths::system32().to_string_lossy());
             if !init.trim().trim_end_matches(',').eq_ignore_ascii_case(&expected) {

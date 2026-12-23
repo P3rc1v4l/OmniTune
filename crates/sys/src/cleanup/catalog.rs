@@ -1,6 +1,6 @@
 //! What can be cleaned. Only caches, temporary files and logs that are rebuilt on demand; never
 //! cookies, passwords, history, site data or prefetch.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use omni_core::{Text, t};
@@ -34,11 +34,11 @@ impl Roots {
         }
     }
 
-    fn user(path: &PathBuf) -> Base {
-        Base { path: path.clone(), user_writable: true }
+    fn user(path: &Path) -> Base {
+        Base { path: path.to_path_buf(), user_writable: true }
     }
-    fn machine(path: &PathBuf) -> Base {
-        Base { path: path.clone(), user_writable: false }
+    fn machine(path: &Path) -> Base {
+        Base { path: path.to_path_buf(), user_writable: false }
     }
 }
 
@@ -423,7 +423,7 @@ fn windows(r: &Roots) -> Vec<Category> {
     .kind(Kind::WindowsOld);
     if let Some(drive) = r.windows.parent() {
         let rules = Rules { remove_links: true, backup: true, ..Rules::default() };
-        old = old.place(Roots::machine(&drive.to_path_buf()), "Windows.old", rules);
+        old = old.place(Roots::machine(drive), "Windows.old", rules);
     }
 
     let bin = new(

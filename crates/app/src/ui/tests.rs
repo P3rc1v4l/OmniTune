@@ -28,13 +28,13 @@ fn item(module: Module, n: usize) -> Item {
         to: if module == Module::Updates { "129.0".into() } else { String::new() },
         selectable: listed,
         preselect: n % 3 != 2,
-        on: toggles.then_some(n % 3 == 0),
+        on: toggles.then_some(n.is_multiple_of(3)),
         actions: match module {
             Module::Updates => vec![Action::Update, Action::Exclude],
             Module::Cleanup => vec![Action::Clean],
-            Module::Optimize => vec![if n % 3 == 0 { Action::Revert } else { Action::Apply }],
+            Module::Optimize => vec![if n.is_multiple_of(3) { Action::Revert } else { Action::Apply }],
             Module::Startup => vec![Action::Disable, Action::Remove],
-            Module::Programs => vec![Action::Uninstall, Action::Leftovers],
+            Module::Programs => vec![Action::Uninstall],
             _ => Vec::new(),
         },
     }
