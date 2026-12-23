@@ -111,6 +111,13 @@ pub fn foreign_text() -> Text {
     )
 }
 
+pub fn foreign_scan_text() -> Text {
+    t!(
+        "Der Administrator ist ein anderes Konto: Einträge des angemeldeten Benutzers fehlen hier.",
+        "The administrator is a different account: entries of the signed-in user are missing here."
+    )
+}
+
 /// SID of the user who owns the desktop (the shell process). An elevated worker started with
 /// another account's credentials must not write into that account's HKCU.
 pub fn desktop_user_sid() -> Option<String> {

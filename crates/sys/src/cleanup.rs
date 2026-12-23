@@ -11,7 +11,7 @@ use crate::{paths, proc, system};
 
 mod catalog;
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;
 mod walk;
 mod win;
 

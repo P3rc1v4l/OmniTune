@@ -8,10 +8,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use omni_core::{Action, Ctx, Item, Report, ScanResult, Severity, Status, Text, t};
+use omni_core::{Action, Ctx, Item, Level, Report, ScanResult, Severity, Status, Text, t};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Type};
 
 use self::rules::{Guard, Risk};
+use crate::optimize::native;
 use crate::paths;
 use crate::programs::common::{self, lower, under};
 
@@ -343,6 +344,30 @@ fn entries(places: &Places) -> (Vec<Entry>, bool) {
     (out, complete)
 }
 
+/// Command lines of everything that starts by itself: Run keys, startup folders and scheduled
+/// tasks. `Err` when the tasks cannot be read.
+pub(crate) fn commands() -> windows::core::Result<Vec<String>> {
+    let mut out = tasks::all_commands()?;
+    for source in &Places::system().sources {
+        match &source.place {
+            Place::Key { root, path, .. } => {
+                let values = root.open(path).and_then(|k| k.values().map(|v| v.collect::<Vec<_>>()));
+                out.extend(
+                    values.unwrap_or_default().into_iter().filter_map(|(_, v)| String::try_from(v).ok()),
+                );
+            }
+            Place::Folder(folder) => {
+                for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+                    if let Some((target, args)) = common::shortcut_target(&file.path()) {
+                        out.push(format!("\"{target}\" {args}"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn impact(image: &str) -> Text {
     let size = common::normalize(image)
         .and_then(|p| fs::metadata(p).ok())
@@ -433,11 +458,18 @@ impl Entry {
 pub fn scan(ctx: &Ctx) -> ScanResult {
     ctx.progress(None, t!("Autostart wird gelesen", "Reading startup entries"));
     let places = Places::system();
-    let (list, complete) = entries(&places);
+    let (mut list, complete) = entries(&places);
+    let foreign = native::foreign_account();
+    if foreign {
+        list.retain(|e| needs_admin(&e.id));
+    }
     let mut result = ScanResult {
         items: list.iter().map(|e| e.item(&places)).collect(),
         ..ScanResult::default()
     };
+    if foreign {
+        result.notes.push((Severity::Warn, native::foreign_scan_text()));
+    }
     if !complete {
         result.notes.push((
             Severity::Warn,
@@ -532,12 +564,22 @@ fn toggle(ctx: &Ctx, places: &Places, id: &str, enabled: bool) -> Report {
     }
 }
 
+/// Entries of "the current user" are the administrator's when that is another account.
+fn wrong_account(id: &str) -> Option<Report> {
+    (!needs_admin(id) && native::foreign_account())
+        .then(|| one(Text::raw(id), Status::Skipped, native::foreign_text()))
+}
+
 pub fn set_enabled(ctx: &Ctx, id: &str, enabled: bool) -> Report {
+    if let Some(refused) = wrong_account(id) {
+        return refused;
+    }
     toggle(ctx, &Places::system(), id, enabled)
 }
 
-/// Removes an entry after a backup into `backups`. Returns the backup file.
-fn delete(places: &Places, e: &Entry, backups: &Path) -> Result<PathBuf, Text> {
+/// Removes an entry after a backup into `backups`. Returns the backup file and, when the entry is
+/// gone but its enabled state could not be cleared, why.
+fn delete(places: &Places, e: &Entry, backups: &Path) -> Result<(PathBuf, Option<Text>), Text> {
     let io = |e: std::io::Error| common::text_of(&e);
     let reg = |e: windows::core::Error| Text::raw(e.message());
     fs::create_dir_all(backups).map_err(io)?;
@@ -546,7 +588,7 @@ fn delete(places: &Places, e: &Entry, backups: &Path) -> Result<PathBuf, Text> {
         Kind::Task(path) => {
             let file = backups.join(format!("{label}.xml"));
             tasks::delete(path, &file).map_err(Text::raw)?;
-            return Ok(file);
+            return Ok((file, None));
         }
         Kind::Value(i) => {
             let source = places.sources.get(*i).ok_or_else(no_source)?;
@@ -577,15 +619,22 @@ fn delete(places: &Places, e: &Entry, backups: &Path) -> Result<PathBuf, Text> {
             (source, backup)
         }
     };
-    // A stale state would disable a later entry of the same name.
-    if let Some((root, native, path)) = places.approved(source)
-        && let Ok(key) = root.options().read().write().open(&path)
-        && key.get_value(&e.value).is_ok()
-    {
-        common::export_reg(&format!(r"{native}\{path}"), backups).map_err(io)?;
-        key.remove_value(&e.value).map_err(reg)?;
+    Ok((backup, clear_state(places, source, &e.value, backups).err()))
+}
+
+/// A stale state would disable a later entry of the same name.
+fn clear_state(places: &Places, source: &Source, value: &str, backups: &Path) -> Result<(), Text> {
+    let Some((root, native, path)) = places.approved(source) else { return Ok(()) };
+    if !root.open(&path).is_ok_and(|k| k.get_value(value).is_ok()) {
+        return Ok(());
     }
-    Ok(backup)
+    common::export_reg(&format!(r"{native}\{path}"), backups).map_err(|e| common::text_of(&e))?;
+    root.options()
+        .read()
+        .write()
+        .open(&path)
+        .and_then(|k| k.remove_value(value))
+        .map_err(|e| Text::raw(e.message()))
 }
 
 fn discard(
@@ -605,15 +654,24 @@ fn discard(
     let result =
         backups().map_err(|e| common::text_of(&e)).and_then(|dir| delete(places, &e, &dir));
     match result {
-        Ok(file) => {
+        Ok((file, warning)) => {
             let file = file.display();
-            one(title, Status::Done, t!("entfernt, Sicherung: {file}", "removed, backup: {file}"))
+            let mut message = t!("entfernt, Sicherung: {file}", "removed, backup: {file}");
+            if let Some(why) = warning {
+                message.de.push_str(&format!(" (alter Ein/Aus-Zustand blieb zurück: {})", why.de));
+                message.en.push_str(&format!(" (old on/off state was left behind: {})", why.en));
+                ctx.log(Level::Warn, message.clone());
+            }
+            one(title, Status::Done, message)
         }
         Err(m) => one(title, Status::Failed, m),
     }
 }
 
 pub fn remove(ctx: &Ctx, id: &str) -> Report {
+    if let Some(refused) = wrong_account(id) {
+        return refused;
+    }
     discard(ctx, &Places::system(), id, &|| common::backup_dir(common::is_elevated()))
 }
 
@@ -694,6 +752,9 @@ fn insert(ctx: &Ctx, places: &Places, name: &str, path: &str) -> Report {
 
 /// Adds to the current user's Run key only.
 pub fn add(ctx: &Ctx, name: &str, path: &str) -> Report {
+    if native::foreign_account() {
+        return one(Text::raw(name), Status::Skipped, native::foreign_text());
+    }
     insert(ctx, &Places::system(), name, path)
 }
 
@@ -806,6 +867,22 @@ mod tests {
         // Run key and state key were both exported.
         assert_eq!(fs::read_dir(&backups).unwrap().count(), 2);
         assert_eq!(status(toggle(&ctx, &p, &e.id, true)), Status::Failed);
+    }
+
+    #[test]
+    fn an_uncleared_state_is_only_a_warning() {
+        let s = Sandbox::new("state");
+        let mut p = places(&s);
+        let exe = tool(&s, "app.exe");
+        assert_eq!(status(insert(&Ctx::silent(), &p, "App", &exe)), Status::Done);
+        assert_eq!(status(toggle(&Ctx::silent(), &p, "HKCU-Run|App", false)), Status::Done);
+        // The export of the state key fails: no such native key.
+        p.approved_user.1 = "HKXX";
+        let backups = s.dir.join("backups");
+        let r = discard(&Ctx::silent(), &p, "HKCU-Run|App", &|| Ok(backups.clone()));
+        assert_eq!(r.outcomes[0].status, Status::Done);
+        assert!(r.outcomes[0].message.de.contains("Sicherung: ") && r.outcomes[0].message.de.contains("Zustand"));
+        assert!(find(&p, "HKCU-Run|App").is_none());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use omni_core::util::format_bytes;
 use omni_core::{Action, Ctx, Item, Lang, Report, Severity, Status, Text, t};
 use serde::{Deserialize, Serialize};
+use windows::Win32::System::SystemServices::{IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK};
 use windows::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
     SHFILEOPSTRUCTW, SHFileOperationW,
@@ -123,6 +124,10 @@ pub(crate) struct Places {
     pub menus: Vec<PathBuf>,
     pub registry: Vec<RegRoot>,
     pub profile: PathBuf,
+    /// Settings and documents of apps live here ...
+    pub user_data: Vec<PathBuf>,
+    /// ... except for programs installed per user.
+    pub user_programs: PathBuf,
 }
 
 impl Places {
@@ -145,7 +150,17 @@ impl Places {
                 reg(LOCAL_MACHINE, "HKLM", r"SOFTWARE\WOW6432Node"),
             ],
             profile: paths::profile(),
+            user_data: vec![
+                local.clone(),
+                paths::roaming_app_data(),
+                paths::profile().join(r"AppData\LocalLow"),
+            ],
+            user_programs: local.join("Programs"),
         }
+    }
+
+    fn is_user_data(&self, p: &Path) -> bool {
+        self.user_data.iter().any(|d| under(p, d, false)) && !under(p, &self.user_programs, true)
     }
 }
 
@@ -154,7 +169,19 @@ impl Places {
 pub(crate) struct Others {
     pub names: Vec<String>,
     pub locations: Vec<PathBuf>,
+    /// Folders of files other apps, services and autostart entries refer to.
+    pub used: Vec<PathBuf>,
     pub services: Vec<String>,
+}
+
+/// Folders of `files`, once each.
+pub(crate) fn parents(files: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    files
+        .into_iter()
+        .filter_map(|f| f.parent().map(Path::to_path_buf))
+        .filter(|d| seen.insert(lower(d)))
+        .collect()
 }
 
 pub(crate) fn service_paths() -> Vec<String> {
@@ -182,6 +209,29 @@ pub(crate) struct Leftover {
     pub size: Option<u64>,
     /// `None` = safe to remove.
     pub risk: Option<Risk>,
+    /// Removable, but only when ticked by hand.
+    pub caution: Option<Caution>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Caution {
+    UserData,
+    OtherName,
+}
+
+impl Caution {
+    fn text(self) -> Text {
+        match self {
+            Self::UserData => t!(
+                "Benutzerdaten und Einstellungen des Programms; kommt in den Papierkorb",
+                "user data and settings of the program; goes to the recycle bin"
+            ),
+            Self::OtherName => t!(
+                "Ordner heißt anders als das Programm; kommt in den Papierkorb",
+                "folder is not named like the program; goes to the recycle bin"
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -257,6 +307,18 @@ pub(crate) fn protected_folder(p: &Path) -> bool {
         paths::user_startup(),
         paths::common_startup(),
     ];
+    // The user's own files; these folders may have been moved to any place.
+    let personal = [
+        paths::desktop(),
+        paths::documents(),
+        paths::downloads(),
+        paths::music(),
+        paths::pictures(),
+        paths::videos(),
+    ];
+    if personal.iter().any(|k| under(p, k, false) || under(k, p, false)) {
+        return true;
+    }
     exact.extend(paths::public_desktop().parent().map(Path::to_path_buf));
     // Direct children of the profile are the user's own folders, never app leftovers.
     if exact.iter().any(|e| lower(e) == text)
@@ -347,7 +409,9 @@ fn folder_risk(
     {
         Some(Risk::Generic)
     } else if others.names.iter().any(|n| n.to_lowercase() == name)
-        || others.locations.iter().any(|l| under(l, p, false))
+        || others.locations.iter().chain(&others.used).any(|l| under(l, p, false))
+        // A folder everybody uses (Program Files, System32) says nothing about what is in it.
+        || others.used.iter().any(|l| under(p, l, true) && !protected_folder(l))
     {
         Some(Risk::Shared)
     } else if others.locations.iter().any(|l| under(p, l, true)) {
@@ -447,11 +511,18 @@ pub(crate) fn find(target: &Target, places: &Places, others: &Others, ctx: &Ctx)
         if system_vendor {
             risk = risk.or(Some(Risk::Vendor));
         }
+        let named = p.file_name().is_some_and(|l| l.to_string_lossy().to_lowercase() == name.to_lowercase());
+        let caution = if places.is_user_data(p) {
+            Some(Caution::UserData)
+        } else {
+            (!named).then_some(Caution::OtherName)
+        };
         list.push(Leftover {
             id: common::item_id("folder", &p.to_string_lossy()),
             what: What::Folder(p.clone()),
             size,
             risk,
+            caution,
         });
     }
 
@@ -483,6 +554,7 @@ pub(crate) fn find(target: &Target, places: &Places, others: &Others, ctx: &Ctx)
                 what: What::Registry { index, sub: sub.clone() },
                 size: None,
                 risk,
+                caution: None,
             });
         }
     }
@@ -502,6 +574,7 @@ pub(crate) fn find(target: &Target, places: &Places, others: &Others, ctx: &Ctx)
                 what: What::Shortcut(p),
                 size: None,
                 risk: None,
+                caution: None,
             });
         }
     }
@@ -519,12 +592,13 @@ pub(crate) fn item(l: &Leftover, places: &Places) -> Item {
         }
     };
     let safe = l.risk.is_none();
-    let subtitle = match l.risk {
-        Some(r) => r.text(),
-        None if matches!(l.what, What::Registry { .. }) => {
+    let subtitle = match (l.risk, l.caution) {
+        (Some(r), _) => r.text(),
+        (None, Some(c)) => c.text(),
+        _ if matches!(l.what, What::Registry { .. }) => {
             t!("wird vor dem Löschen gesichert", "backed up before deletion")
         }
-        None => t!("kommt in den Papierkorb", "goes to the recycle bin"),
+        _ => t!("kommt in den Papierkorb", "goes to the recycle bin"),
     };
     let mut details = vec![(t!("Ort", "Location"), Text::raw(title.clone()))];
     if let Some(size) = l.size {
@@ -539,14 +613,15 @@ pub(crate) fn item(l: &Leftover, places: &Places) -> Item {
         title: Text::raw(title),
         subtitle,
         details,
-        tag: Some(if safe {
-            (Severity::Good, t!("sicher", "safe"))
-        } else {
-            (Severity::Warn, t!("nur Anzeige", "information only"))
+        tag: Some(match (l.risk, l.caution) {
+            (Some(_), _) => (Severity::Warn, t!("nur Anzeige", "information only")),
+            (None, Some(Caution::UserData)) => (Severity::Warn, t!("Benutzerdaten", "user data")),
+            (None, Some(Caution::OtherName)) => (Severity::Neutral, t!("bitte prüfen", "please check")),
+            (None, None) => (Severity::Good, t!("sicher", "safe")),
         }),
         size: l.size,
         selectable: safe,
-        preselect: safe,
+        preselect: safe && l.caution.is_none(),
         actions: if safe { vec![Action::Remove] } else { Vec::new() },
         ..Item::default()
     }
@@ -577,20 +652,70 @@ pub(crate) fn recycle(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes links inside `dir` themselves, so nothing behind them can be touched afterwards.
-pub(crate) fn unlink_links(dir: &Path) -> io::Result<()> {
+/// Symbolic links and junctions inside `dir`. Any other kind of reparse point (cloud files, data
+/// managed by a driver) is refused before anything is touched.
+fn links_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut links = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         for entry in fs::read_dir(d)? {
             let path = entry?.path();
             if common::is_reparse(&path) {
-                fs::remove_dir(&path).or_else(|_| fs::remove_file(&path))?;
+                if !common::reparse_tag(&path)
+                    .is_some_and(|t| [IO_REPARSE_TAG_SYMLINK, IO_REPARSE_TAG_MOUNT_POINT].contains(&t))
+                {
+                    let shown = path.display();
+                    return Err(common::fail(t!(
+                        "Enthält besondere Dateien (z. B. Cloud-Speicher), bitte selbst prüfen: {shown}",
+                        "Contains special files (such as cloud storage), please check yourself: {shown}"
+                    )));
+                }
+                links.push(path);
             } else if path.is_dir() {
                 stack.push(path);
             }
         }
     }
-    Ok(())
+    Ok(links)
+}
+
+/// Discards `dir` without its links, so nothing behind them can be touched. The links wait next to
+/// the folder meanwhile and return if it stays.
+fn discard_folder(dir: &Path, discard: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    let links = links_in(dir)?;
+    if links.is_empty() {
+        return discard(dir);
+    }
+    let aside = dir.with_file_name(format!("omnitune-links-{}", common::stamp()));
+    fs::create_dir(&aside)?;
+    let mut moved: Vec<(PathBuf, &PathBuf)> = Vec::new();
+    let mut result = Ok(());
+    for (n, link) in links.iter().enumerate() {
+        let to = aside.join(n.to_string());
+        result = fs::rename(link, &to);
+        if result.is_err() {
+            break;
+        }
+        moved.push((to, link));
+    }
+    let result = result.and_then(|()| discard(dir));
+    for (from, to) in &moved {
+        if result.is_ok() {
+            // Both only remove the link itself.
+            let _ = fs::remove_dir(from).or_else(|_| fs::remove_file(from));
+        } else {
+            let _ = fs::rename(from, to);
+        }
+    }
+    // Fails when a link could not go back; it is kept there then.
+    if fs::remove_dir(&aside).is_err() && result.is_err() {
+        let aside = aside.display();
+        return Err(common::fail(t!(
+            "Nicht gelöscht; Verknüpfungen liegen jetzt in {aside}",
+            "Not deleted; links are now in {aside}"
+        )));
+    }
+    result
 }
 
 /// How a folder or file leaves the disk and where registry backups go.
@@ -606,8 +731,7 @@ fn remove_one(l: &Leftover, places: &Places, remover: &Remover) -> io::Result<Te
             if protected_folder(p) || redirected(p) {
                 return Err(refused());
             }
-            unlink_links(p)?;
-            (remover.discard)(p)?;
+            discard_folder(p, remover.discard)?;
             Ok(t!("in den Papierkorb verschoben", "moved to the recycle bin"))
         }
         What::Shortcut(p) => {
@@ -692,6 +816,8 @@ mod tests {
             menus: vec![s.dir.join("menu")],
             registry: vec![RegRoot { root: CURRENT_USER, native: "HKCU", base: s.key.clone() }],
             profile: s.dir.clone(),
+            user_data: vec![s.dir.join("appdata")],
+            user_programs: s.dir.join(r"appdata\Programs"),
         }
     }
 
@@ -721,6 +847,13 @@ mod tests {
             paths::desktop(),
             paths::program_files().join(r"Common Files\x"),
             paths::user_data(),
+            paths::documents(),
+            paths::documents().join("Omni Fake App"),
+            paths::downloads().join("Omni Fake App"),
+            paths::pictures().join("x"),
+            paths::music().join("x"),
+            paths::videos().join("x"),
+            paths::desktop().join("x"),
         ] {
             assert!(protected_folder(&p), "{}", p.display());
             let found = find(
@@ -755,6 +888,11 @@ mod tests {
         assert_eq!(risk(&t, &Others::default()), None);
         let shared = Others { locations: vec![own.join("other")], ..Others::default() };
         assert_eq!(risk(&t, &shared), Some(Risk::Shared));
+        let used = |p: PathBuf| Others { used: vec![p], ..Others::default() };
+        assert_eq!(risk(&t, &used(own.join("other"))), Some(Risk::Shared));
+        assert_eq!(risk(&t, &used(own.clone())), Some(Risk::Shared));
+        assert_eq!(risk(&t, &used(s.dir.clone())), Some(Risk::Shared));
+        assert_eq!(risk(&t, &used(paths::system32())), None);
         let inside = Others { locations: vec![s.dir.clone()], ..Others::default() };
         assert_eq!(risk(&t, &inside), Some(Risk::Inside));
         let service =
@@ -771,6 +909,49 @@ mod tests {
             find(&user, &p, &Others::default(), &Ctx::silent())[0].risk,
             Some(Risk::Outside)
         );
+    }
+
+    #[test]
+    fn user_data_and_foreign_names_are_not_preselected() {
+        let s = Sandbox::new("caution");
+        let mut p = places(&s);
+        p.roots = vec![s.dir.join("appdata"), s.dir.join(r"appdata\Programs"), s.dir.join("root")];
+        for dir in [r"appdata\OmniTool", r"appdata\Programs\OmniTool", r"root\OmniTool", r"root\SomeSuite"] {
+            fs::create_dir_all(s.dir.join(dir)).unwrap();
+        }
+        let t = target("OmniTool", &s.dir.join(r"root\SomeSuite"));
+        let found = find(&t, &p, &Others::default(), &Ctx::silent());
+        let get = |dir: &str| {
+            let path = s.dir.join(dir);
+            let l = found.iter().find(|l| l.what == What::Folder(path.clone())).unwrap();
+            let i = item(l, &p);
+            (l.caution, i.selectable, i.preselect)
+        };
+        assert_eq!(get(r"appdata\OmniTool"), (Some(Caution::UserData), true, false));
+        assert_eq!(get(r"root\SomeSuite"), (Some(Caution::OtherName), true, false));
+        assert_eq!(get(r"appdata\Programs\OmniTool"), (None, true, true));
+        assert_eq!(get(r"root\OmniTool"), (None, true, true));
+    }
+
+    #[test]
+    fn links_return_when_the_folder_stays() {
+        let s = Sandbox::new("links");
+        let own = s.dir.join("own");
+        let outside = s.dir.join("outside");
+        fs::create_dir_all(own.join("sub")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), "x").unwrap();
+        crate::cleanup::testutil::junction(&own.join(r"sub\link"), &outside);
+        let refuse = |p: &Path| {
+            assert!(!p.join(r"sub\link").exists(), "no link may be there while deleting");
+            Err(io::Error::other("bin refused"))
+        };
+        assert!(discard_folder(&own, &refuse).is_err());
+        assert!(own.join(r"sub\link\keep.txt").exists());
+        assert_eq!(fs::read_dir(&s.dir).unwrap().count(), 2, "nothing stays aside");
+        discard_folder(&own, &discard).unwrap();
+        assert!(!own.exists() && outside.join("keep.txt").exists());
+        assert_eq!(fs::read_dir(&s.dir).unwrap().count(), 1);
     }
 
     #[test]
@@ -839,7 +1020,7 @@ mod tests {
     fn tampered_entries_are_refused() {
         let s = Sandbox::new("tamper");
         let p = places(&s);
-        let bad = |what| Leftover { id: "x".into(), what, size: None, risk: None };
+        let bad = |what| Leftover { id: "x".into(), what, size: None, risk: None, caution: None };
         let none = || Err(io::Error::other("no backup"));
         let remover = Remover { discard: &|_| panic!("must not delete"), backups: &none };
         for l in [

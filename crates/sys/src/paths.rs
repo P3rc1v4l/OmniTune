@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW};
 use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
     FOLDERID_ProgramFilesX86, FOLDERID_Programs, FOLDERID_CommonPrograms, FOLDERID_PublicDesktop,
     FOLDERID_RoamingAppData, FOLDERID_Startup, FOLDERID_CommonStartup, FOLDERID_Profile,
     KF_FLAG_DEFAULT, SHGetKnownFolderPath,
@@ -38,6 +38,11 @@ folder!(
     roaming_app_data => FOLDERID_RoamingAppData,
     profile => FOLDERID_Profile,
     desktop => FOLDERID_Desktop,
+    documents => FOLDERID_Documents,
+    downloads => FOLDERID_Downloads,
+    music => FOLDERID_Music,
+    pictures => FOLDERID_Pictures,
+    videos => FOLDERID_Videos,
     public_desktop => FOLDERID_PublicDesktop,
     start_menu => FOLDERID_Programs,
     common_start_menu => FOLDERID_CommonPrograms,

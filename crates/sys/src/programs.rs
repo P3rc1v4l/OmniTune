@@ -14,7 +14,8 @@ use omni_core::{Action, Ctx, Item, Lang, Level, Report, ScanResult, Severity, St
 
 use self::apps::{App, Origin};
 use self::leftovers::{Others, Places, Remover, Target};
-use crate::{paths, store};
+use crate::optimize::native;
+use crate::{paths, startup, store};
 
 /// Registry, Store and winget ids, not yet deduplicated or sorted.
 fn installed(ctx: &Ctx, notes: &mut Vec<(Severity, Text)>) -> Vec<App> {
@@ -44,6 +45,16 @@ fn installed(ctx: &Ctx, notes: &mut Vec<(Severity, Text)>) -> Vec<App> {
         }
     }
     list
+}
+
+/// Ids of the current user's registry and Store packages.
+fn user_scope_id(id: &str) -> bool {
+    id.split_once('|').is_some_and(|(tag, _)| ["hkcu", "hkcu32", "appx"].contains(&tag))
+}
+
+/// Checked before the lookup: the administrator's own list does not contain these entries.
+fn wrong_account(id: &str) -> bool {
+    user_scope_id(id) && native::foreign_account()
 }
 
 fn app_item(a: &App) -> Item {
@@ -94,6 +105,10 @@ fn app_item(a: &App) -> Item {
 pub fn scan(ctx: &Ctx) -> ScanResult {
     let mut result = ScanResult::default();
     let mut list = installed(ctx, &mut result.notes);
+    if native::foreign_account() {
+        list.retain(|a| !a.user_scope());
+        result.notes.push((Severity::Warn, native::foreign_scan_text()));
+    }
     // System packages without a readable name are noise: nothing can be done with them.
     list.retain(|a| !(a.protected.is_some() && looks_like_guid(&a.name)));
     // Desktop programs first, then Store apps; inside a group removable before protected.
@@ -174,6 +189,10 @@ pub fn uninstall(ctx: &Ctx, ids: &[String]) -> Report {
             report.push(Text::raw(id.clone()), Status::Cancelled, t!("abgebrochen", "cancelled"));
             continue;
         }
+        if wrong_account(id) {
+            report.push(Text::raw(id.clone()), Status::Skipped, native::foreign_text());
+            continue;
+        }
         let Some(app) = list.iter().find(|a| a.id == *id) else {
             report.push(
                 Text::raw(id.clone()),
@@ -197,6 +216,10 @@ pub fn uninstall(ctx: &Ctx, ids: &[String]) -> Report {
 pub fn reinstall(ctx: &Ctx, id: &str) -> Report {
     let elevated = common::is_elevated();
     let mut report = Report::default();
+    if wrong_account(id) {
+        report.push(Text::raw(id), Status::Skipped, native::foreign_text());
+        return report;
+    }
     let list = installed(ctx, &mut Vec::new());
     let current = list.iter().find(|a| a.id == id);
     let Some(t) = current.map(target).or_else(|| load_snapshot(id, elevated)) else {
@@ -292,6 +315,10 @@ fn candidates(
     elevated: bool,
     places: &Places,
 ) -> Result<Vec<leftovers::Leftover>, Text> {
+    // The programs of the signed-in user are invisible then: "used by another one" is unknown.
+    if native::foreign_account() {
+        return Err(native::foreign_text());
+    }
     let mut list = apps::registry_apps(&apps::default_hives());
     match apps::store_apps(&ctx.cancel) {
         Ok(store) => list.extend(store),
@@ -307,10 +334,16 @@ fn candidates(
             "Nothing is recorded for this program (not uninstalled with OmniTune)."
         ));
     };
+    let services = leftovers::service_paths();
+    // As above: without the scheduled tasks nothing can be judged.
+    let started = startup::commands().map_err(|e| Text::raw(e.message()))?;
+    let commands = services.iter().chain(&started).flat_map(|c| common::command_files(c));
+    let used = leftovers::parents(list.iter().flat_map(App::files).chain(commands));
     let others = Others {
         names: list.iter().map(|a| a.name.clone()).collect(),
         locations: list.iter().filter_map(|a| common::normalize(&a.location)).collect(),
-        services: leftovers::service_paths(),
+        used,
+        services,
     };
     Ok(leftovers::find(&target, places, &others, ctx))
 }
@@ -366,6 +399,14 @@ mod tests {
         for i in result.items.iter().filter(|i| i.selectable) {
             println!("  {} | {} | {}", i.group.de, i.title.de, i.actions.len());
         }
+    }
+
+    #[test]
+    fn user_scope_ids_match_the_hives() {
+        for h in apps::default_hives() {
+            assert_eq!(user_scope_id(&format!("{}|x", h.tag)), h.user, "{}", h.tag);
+        }
+        assert!(user_scope_id("appx|Vendor.App_123"));
     }
 
     #[test]
