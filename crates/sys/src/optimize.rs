@@ -7,6 +7,7 @@ use omni_core::{Action, Ctx, Item, Level, Report, ScanResult, Severity, Status, 
 
 use catalog::{Needs, Op, Requires, Risk, Tweak};
 use engine::{Env, Prior};
+pub use native::foreign_scan_text;
 
 fn windows_build(env: &Env) -> u32 {
     env.machine

@@ -78,6 +78,19 @@ fn merge_exclusions(edited: &mut Vec<String>, before: &[String], after: &[String
     }
 }
 
+/// An administrator with another account cannot see the startup entries of the signed-in user.
+/// This process can, and changes them itself, so they stay in the list.
+fn keep_own_startup(shown: &[Item], scan: &mut ScanResult) {
+    let missing = omni_sys::optimize::foreign_scan_text();
+    if shown.is_empty() || !scan.notes.iter().any(|(_, note)| *note == missing) {
+        return;
+    }
+    let own = |i: &&Item| !omni_sys::dispatch::needs_admin(&Job::RemoveStartup { id: i.id.clone() });
+    let kept: Vec<Item> = shown.iter().filter(own).filter(|i| scan.items.iter().all(|s| s.id != i.id)).cloned().collect();
+    scan.items.extend(kept);
+    scan.notes.retain(|(_, note)| *note != missing);
+}
+
 /// The apps that are really gone; the report has one outcome per id, in order.
 fn uninstalled(ids: Vec<String>, report: &Report) -> Vec<String> {
     ids.into_iter()
@@ -356,12 +369,25 @@ impl App {
         }
     }
 
+    /// `prune`: a job was recorded. The administrator process only tidies its own history folder,
+    /// this one tidies the user's.
+    fn reload_history(&mut self, prune: bool) {
+        if prune {
+            history::prune(self.saved_machine.log_retention_days);
+        }
+        self.history = history::list(200);
+        self.history_index = 0;
+    }
+
     fn finish(&mut self, r: Running, output: JobOutput, not_started: bool) {
         let mut report = output.report;
-        if let Some(scan) = output.scan {
+        if let Some(mut scan) = output.scan {
             // The administrator saw more than a new scan of this process would.
             let state = self.state(r.module);
             state.generation += 1;
+            if r.module == Module::Startup {
+                keep_own_startup(state.items(), &mut scan);
+            }
             state.apply(scan);
         } else if r.module == Module::Settings {
             if matches!(pages::report_severity(&report), Severity::Warn | Severity::Critical) {
@@ -375,8 +401,7 @@ impl App {
             if !not_started && self.modules.contains_key(&Module::Updates) {
                 self.rescan(Module::Updates);
             }
-            self.history = history::list(200);
-            self.history_index = 0;
+            self.reload_history(!r.dry_run && !not_started);
         } else if not_started || r.scan_only {
             self.last_report = Some((r.title, report.clone()));
         } else {
@@ -388,8 +413,7 @@ impl App {
                 state.result = None;
                 self.rescan(r.module);
             }
-            self.history = history::list(200);
-            self.history_index = 0;
+            self.reload_history(!r.dry_run && !not_started);
         }
         if not_started || r.scan_only {
             // The history does not have these, so the reason goes to the log.

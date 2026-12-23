@@ -318,3 +318,23 @@ fn open_menu_stays_with_its_item() {
     );
     assert!(copied, "{:?}", h.output().platform_output.commands);
 }
+
+#[test]
+fn scan_by_another_administrator_keeps_own_startup_entries() {
+    let own = "HKCU-Run|mine";
+    let scan_with = |notes: Vec<(Severity, Text)>| {
+        let mut app = busy_app(&Default::default(), Module::Startup);
+        assert!(!omni_sys::dispatch::needs_admin(&Job::RemoveStartup { id: own.into() }));
+        app.state(Module::Startup).result.as_mut().unwrap().items =
+            [own, "machine|gone"].map(|id| Item { id: id.into(), ..Item::default() }).to_vec();
+        let scan = ScanResult { items: vec![Item { id: "machine|new".into(), ..Item::default() }], notes };
+        app.handle(Msg::Done { seq: 1, output: JobOutput { scan: Some(scan), ..JobOutput::default() }, not_started: false });
+        let state = app.state(Module::Startup);
+        let notes = state.result.as_ref().unwrap().notes.len();
+        (state.items().iter().map(|i| i.id.clone()).collect::<Vec<_>>(), notes)
+    };
+    let foreign = vec![(Severity::Warn, omni_sys::optimize::foreign_scan_text())];
+    assert_eq!(scan_with(foreign), (vec!["machine|new".to_string(), own.to_string()], 0));
+    // Same account: what is missing is really gone.
+    assert_eq!(scan_with(Vec::new()), (vec!["machine|new".to_string()], 0));
+}
