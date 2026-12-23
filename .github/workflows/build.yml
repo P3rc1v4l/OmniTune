@@ -50,12 +50,25 @@ jobs:
           $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
           try {
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
-            & .\tools\sign.ps1 -FilesOnly -PfxPath $pfx -ExtraFiles 'target\release\OmniTune.exe' | Out-Null
+            & .\tools\sign.ps1 -PfxPath $pfx -Files 'target\release\OmniTune.exe'
           } finally { Remove-Item $pfx -Force -ErrorAction SilentlyContinue }
 
       - name: Package
         shell: powershell
         run: .\tools\package.ps1
+
+      - name: Sign setup (only if a certificate is configured)
+        shell: powershell
+        env:
+          SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+          SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+        run: |
+          if (-not $env:SIGN_PFX_BASE64) { exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+            & .\tools\sign.ps1 -PfxPath $pfx -Files (Get-ChildItem dist\OmniTune-Setup-*.exe).FullName
+          } finally { Remove-Item $pfx -Force -ErrorAction SilentlyContinue }
 
       - name: Migration test (1.7.0 to this build, reinstall, uninstall)
         shell: powershell
