@@ -17,6 +17,7 @@ sha2 = "0.10"
 walkdir = "2"
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip", "json"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+roxmltree = "0.21"
 windows = "0.62"
 windows-registry = "0.6"
 

@@ -2317,7 +2317,6 @@ version = "2.0.0"
 dependencies = [
  "regex",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -2326,6 +2325,7 @@ version = "2.0.0"
 dependencies = [
  "omni-core",
  "regex",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",
@@ -2794,6 +2794,15 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rustc-hash"

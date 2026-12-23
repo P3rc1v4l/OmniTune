@@ -13,11 +13,14 @@ sha2.workspace = true
 walkdir.workspace = true
 ureq.workspace = true
 zip.workspace = true
+roxmltree.workspace = true
 windows-registry.workspace = true
 
 [dependencies.windows]
 workspace = true
 features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_System_RemoteDesktop",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Security",
