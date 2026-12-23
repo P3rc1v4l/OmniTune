@@ -9,7 +9,7 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
     # Major versions of these change their API and need a planned migration.
-    # Security updates are not affected by this list.
+    # Advisories for them still show up in the weekly cargo audit (security.yml).
     ignore:
       - dependency-name: "sha2"
         update-types: ["version-update:semver-major"]
