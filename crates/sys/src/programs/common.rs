@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use omni_core::{Cancel, Text, t};
 use sha2::{Digest, Sha256};
+use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, RPC_E_CHANGED_MODE};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
@@ -404,17 +405,22 @@ pub(crate) fn run_as_shell_user(exe: &Path, args: &str, timeout: Duration) -> io
         let primary = Handle(primary);
         let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
         let mut info = PROCESS_INFORMATION::default();
-        CreateProcessWithTokenW(
+        // The user's own environment: ours has a temp folder the user cannot write to.
+        let mut environment: *mut c_void = std::ptr::null_mut();
+        CreateEnvironmentBlock(&mut environment, Some(primary.0), false)?;
+        let started = CreateProcessWithTokenW(
             primary.0,
             LOGON_WITH_PROFILE,
             PCWSTR(application.as_ptr()),
             Some(PWSTR(line.as_mut_ptr())),
             CREATE_UNICODE_ENVIRONMENT,
-            None,
+            Some(environment),
             PCWSTR(dir.as_ptr()),
             &startup,
             &mut info,
-        )?;
+        );
+        let _ = DestroyEnvironmentBlock(environment);
+        started?;
         let _thread = Handle(info.hThread);
         let child = Handle(info.hProcess);
         let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);

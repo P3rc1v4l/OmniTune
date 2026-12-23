@@ -102,7 +102,27 @@ pub fn harden_process() -> std::io::Result<PathBuf> {
             std::env::set_var(name, value);
         }
     }
-    // COM security for the whole process (restore points, Windows Update, task scheduler).
+    com_security();
+    Ok(temp)
+}
+
+/// COM security for the whole process (restore points, Windows Update, task scheduler). Set from a
+/// parked thread of its own: the window needs the main thread for OLE (drag and drop), which fails
+/// on a thread that already joined the multithreaded apartment.
+fn com_security() {
+    let (ready, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        initialise_com();
+        let _ = ready.send(());
+        // Keeps the multithreaded apartment alive for threads that do not initialise COM.
+        loop {
+            std::thread::park();
+        }
+    });
+    let _ = wait.recv();
+}
+
+fn initialise_com() {
     // SAFETY: plain initialisation calls, errors mean "already set" and are fine.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -118,5 +138,4 @@ pub fn harden_process() -> std::io::Result<PathBuf> {
             None,
         );
     }
-    Ok(temp)
 }

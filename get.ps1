@@ -12,7 +12,7 @@ $ps = [Environment]::GetFolderPath('System') + '\WindowsPowerShell\v1.0\powershe
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     # Elevate first, download afterwards: nothing that will run as administrator ever lies in a
     # folder other programs of this user can change.
-    Start-Process -FilePath $ps -Verb RunAs -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/P3rc1v4l/UpdateCenter/main/get.ps1 | iex"'
+    Start-Process -FilePath $ps -Verb RunAs -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command "$env:PSModulePath = $PSHOME + ''\Modules''; irm https://raw.githubusercontent.com/P3rc1v4l/UpdateCenter/main/get.ps1 | iex"'
     return
 }
 $env:PSModulePath = "$PSHOME\Modules"

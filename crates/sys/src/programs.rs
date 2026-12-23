@@ -273,7 +273,7 @@ pub fn reinstall(ctx: &Ctx, id: &str) -> Report {
     // Per user packages are installed with the user's own rights.
     let start = |args: &[&str]| {
         if t.user && elevated {
-            common::run_as_shell_user(&winget, &args.join(" "), timeout)
+            common::run_as_shell_user(&paths::user_winget(), &args.join(" "), timeout)
         } else {
             common::run_direct(&winget, args, timeout)
         }

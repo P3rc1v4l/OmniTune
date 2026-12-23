@@ -372,4 +372,38 @@ mod tests {
         assert_eq!(file_hash(&good).unwrap().len(), 64);
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// CI only (elevated, throwaway machine): the real path of a self update. The package is
+    /// unpacked and its installer started while this process still holds the run lock.
+    #[test]
+    #[ignore = "installs OmniTune"]
+    fn live_installer_waits_for_the_run_lock_and_installs() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let Some(package) = std::env::var_os("OMNI_PACKAGE") else { return };
+        let work = paths::program_files().join("OmniTune-Update").join("test");
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        let unpacked = work.join("x");
+        extract(Path::new(&package), &unpacked).unwrap();
+        let root = package_root(&unpacked, product::VERSION).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(store::lock_file().unwrap())
+            .unwrap();
+        let exe = paths::install_dir().join(product::EXE);
+        let _ = fs::remove_file(&exe);
+        start_installer(&root).unwrap();
+        std::thread::sleep(Duration::from_secs(10));
+        assert!(!exe.exists(), "the installer did not wait for the lock");
+        drop(lock);
+        let end = std::time::Instant::now() + Duration::from_secs(120);
+        while !exe.exists() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        assert!(exe.exists(), "not installed");
+    }
+
 }

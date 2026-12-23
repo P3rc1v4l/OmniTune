@@ -485,11 +485,6 @@ fn candidate(row: &Row, memory: &Memory) -> Candidate {
     c
 }
 
-/// The app execution alias: what a normal user can start (the package folder itself cannot be).
-pub(crate) fn user_winget() -> PathBuf {
-    paths::local_app_data().join(r"Microsoft\WindowsApps\winget.exe")
-}
-
 fn installed_for_user(exe: &std::path::Path, id: &str) -> bool {
     let args = ["list", "--id", id, "--exact", "--scope", "user", COMMON[0], COMMON[1]];
     proc::run(exe, &args, Duration::from_secs(120), &Cancel::default(), |_| {})
@@ -560,7 +555,7 @@ pub(super) fn apply(run: &mut Run<'_>, ids: &[String]) {
         let install = |args: &[&str]| {
             let timeout = Duration::from_secs(90 * 60);
             if per_user {
-                common::run_as_shell_user(&user_winget(), &args.join(" "), timeout).map(|e| {
+                common::run_as_shell_user(&paths::user_winget(), &args.join(" "), timeout).map(|e| {
                     proc::Output { code: e.code, timed_out: e.timed_out, ..Default::default() }
                 })
             } else {

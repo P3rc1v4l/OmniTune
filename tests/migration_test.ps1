@@ -55,6 +55,39 @@ Check (-not $acl) 'data folder not writable for users'
 Expand-Archive -Path $zip -DestinationPath "$old\pkg2" -Force
 $p = Start-Process -FilePath $ps -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$old\pkg2\Install.ps1`" -NoLaunch -Quiet"
 Check ($p.ExitCode -eq 0 -and (Test-Path "$pf\OmniTune\OmniTune.exe")) 'reinstall over 2.x'
+
+# ---- a real unattended run of the installed program (takes the run lock)
+$machine = "$env:ProgramData\OmniTune\machine.json"
+$m = Get-Content $machine -Raw | ConvertFrom-Json
+$m.schedule.install_updates = $false
+$m.schedule.cleanup = @('temp-user')
+[IO.File]::WriteAllText($machine, ($m | ConvertTo-Json -Depth 8))
+$p = Start-Process -FilePath "$pf\OmniTune\OmniTune.exe" -ArgumentList '--scheduled' -Wait -PassThru
+$last = Get-ChildItem "$env:ProgramData\OmniTune\history\*.json" | Sort-Object { [long]$_.BaseName } | Select-Object -Last 1
+$entry = Get-Content $last.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+Write-Host (Get-Content $last.FullName -Raw -Encoding UTF8)
+Check ($p.ExitCode -eq 0) 'scheduled run exit code'
+Check (@($entry.report.outcomes | Where-Object { $_.status -eq 'Failed' }).Count -eq 0 -and @($entry.report.outcomes).Count -gt 0 -and $entry.module -ne 'Overview') 'scheduled cleanup really ran'
+
+# ---- the window, started with administrator rights, must not crash (101 = panic)
+$w = Start-Process -FilePath "$pf\OmniTune\OmniTune.exe" -PassThru
+Start-Sleep -Seconds 15
+if ($w.HasExited) {
+    Write-Host "window exited with $($w.ExitCode) (no OpenGL on this machine is possible)"
+    Check ($w.ExitCode -ne 101) 'window did not panic'
+} else {
+    Write-Host 'ok   window stays open'
+    Stop-Process -Id $w.Id -Force
+}
+
+# ---- the installer as the self update starts it, while the run lock is held
+$env:OMNI_PACKAGE = $zip
+Push-Location $root
+cargo test -p omni-sys --locked live_installer_waits -- --ignored --nocapture
+Check ($LASTEXITCODE -eq 0) 'self update installer waits for the lock and installs'
+Pop-Location
+Remove-Item Env:\OMNI_PACKAGE
+Start-Sleep -Seconds 20
 & $ps -NoProfile -ExecutionPolicy Bypass -File "$pf\OmniTune\Uninstall.ps1"
 Start-Sleep -Seconds 12
 Check (-not (Test-Path "$pf\OmniTune")) 'uninstalled'

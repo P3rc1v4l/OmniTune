@@ -85,6 +85,11 @@ pub fn user_data() -> PathBuf {
     roaming_app_data().join(omni_core::product::NAME)
 }
 
+/// The winget execution alias: what a normal user can start (not the package folder itself).
+pub fn user_winget() -> PathBuf {
+    local_app_data().join(r"Microsoft\WindowsApps\winget.exe")
+}
+
 pub fn install_dir() -> PathBuf {
     program_files().join(omni_core::product::NAME)
 }

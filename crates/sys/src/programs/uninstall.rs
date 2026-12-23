@@ -189,8 +189,12 @@ fn run_step(app: &App, step: &Step, as_user: bool) -> Result<Exit, Text> {
     };
     match step {
         Step::Winget(id) => {
-            let exe = apps::winget_path()
-                .ok_or_else(|| t!("winget ist nicht verfügbar", "winget is not available"))?;
+            let exe = if as_user {
+                Some(crate::paths::user_winget()).filter(|p| p.exists() || p.is_symlink())
+            } else {
+                apps::winget_path()
+            }
+            .ok_or_else(|| t!("winget ist nicht verfügbar", "winget is not available"))?;
             let scope = if app.user_scope() { "user" } else { "machine" };
             run(
                 &exe,
