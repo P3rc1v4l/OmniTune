@@ -31,6 +31,17 @@ fn window() -> eframe::Result {
     )
 }
 
+/// Creates the protected data folder and takes over data from Update Center 1.x.
+fn migrate() -> std::io::Result<()> {
+    use omni_sys::{paths, store};
+    store::harden(&paths::machine_data())?;
+    let legacy = paths::program_data().join(omni_core::product::LEGACY_DATA);
+    if legacy.is_dir() && !store::is_reparse(&legacy) {
+        omni_sys::migrate::run(&legacy, &paths::machine_data(), &paths::user_data())?;
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dry_run = args.iter().any(|a| a == "--dry-run");
@@ -38,6 +49,7 @@ fn main() {
         Some("--worker") => args.get(1).map_or(2, |name| worker::run(name)),
         Some("--scheduled") => scheduled::run(dry_run),
         // Used by the installer and the uninstaller (elevated).
+        Some("--migrate") => i32::from(migrate().is_err()),
         Some("--apply-schedule") => {
             i32::from(omni_sys::schedule::apply(&omni_sys::store::machine_settings()).is_err())
         }

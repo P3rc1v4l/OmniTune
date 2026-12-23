@@ -1,0 +1,240 @@
+//! Takes settings and history over from Update Center 1.x. Never overwrites existing OmniTune data.
+use std::fs;
+use std::path::Path;
+
+use omni_core::job::Source;
+use omni_core::settings::{Accent, Frequency, MachineSettings, ThemeChoice, UserSettings};
+use omni_core::util::{valid_item_id, valid_package_id, valid_time};
+use omni_core::{Lang, Module, Report, Status, Text, t};
+use serde_json::Value;
+
+use crate::{history, store};
+
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn flag(v: &Value, key: &str, default: bool) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+fn number(v: &Value, key: &str, default: u64) -> u64 {
+    v.get(key).and_then(Value::as_u64).unwrap_or(default)
+}
+
+fn strings(v: &Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+pub fn settings(config: &Value) -> (MachineSettings, UserSettings) {
+    let mut m = MachineSettings::default();
+    let mut u = UserSettings::default();
+
+    let sources = &config["Sources"];
+    for (key, source) in [
+        ("Winget", Source::Winget),
+        ("Chocolatey", Source::Chocolatey),
+        ("WindowsUpdate", Source::WindowsUpdate),
+        ("Store", Source::Store),
+        ("Office", Source::Office),
+        ("Defender", Source::Defender),
+        ("Nvidia", Source::Nvidia),
+        ("Oem", Source::Vendor),
+        ("SelfUpdaters", Source::SelfUpdater),
+    ] {
+        if !flag(sources, key, true) {
+            m.disabled_sources.push(source);
+        }
+    }
+    if !flag(&config["SelfUpdate"], "Enabled", true) {
+        m.disabled_sources.push(Source::OmniTune);
+    }
+    m.winget_include_unknown = flag(sources, "WingetIncludeUnknown", m.winget_include_unknown);
+    for id in strings(config, "ExcludedPackages") {
+        // 1.x stored bare package ids (optionally with wildcards).
+        if valid_item_id(&id) && valid_package_id(&id.replace('*', "x")) {
+            m.excluded.push(format!("winget|{id}"));
+            m.excluded.push(format!("choco|{id}"));
+        }
+    }
+    m.restore_point = flag(config, "RestorePoint", m.restore_point);
+    m.backup_drivers = flag(config, "BackupDrivers", m.backup_drivers);
+    m.nvidia_studio = text(config, "NvidiaDriverType").eq_ignore_ascii_case("Studio");
+    m.min_battery_percent = number(config, "MinBatteryPercent", 40).min(100) as u8;
+    m.min_free_space_gb = number(config, "MinFreeSpaceGB", 10).min(1000) as u32;
+    m.log_retention_days = number(config, "LogRetentionDays", 60).min(3650) as u16;
+
+    let s = &config["Schedule"];
+    m.schedule.frequency = match text(s, "Type") {
+        "Daily" => Frequency::Daily,
+        "Weekly" | "BiWeekly" => Frequency::Weekly,
+        "Monthly" => Frequency::Monthly,
+        _ => Frequency::Off,
+    };
+    if valid_time(text(s, "Time")) {
+        m.schedule.time = text(s, "Time").to_string();
+    }
+    let days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    if let Some(i) = days.iter().position(|d| *d == text(s, "DayOfWeek")) {
+        m.schedule.weekday = i as u8;
+    }
+    m.schedule.day_of_month = number(s, "DayOfMonth", 1).clamp(1, 28) as u8;
+    m.schedule.wake = flag(s, "WakeToRun", false);
+    m.schedule.install_updates = !text(config, "ScheduleAction").eq_ignore_ascii_case("Check");
+    if text(config, "CleanupSchedule") != "Off" && !text(config, "CleanupSchedule").is_empty() {
+        m.schedule.cleanup = strings(config, "CleanupIds");
+    }
+
+    u.language = match text(config, "Language") {
+        "de" => Some(Lang::De),
+        "en" => Some(Lang::En),
+        _ => None,
+    };
+    let look = &config["Appearance"];
+    u.theme = match text(look, "Theme") {
+        "Light" => ThemeChoice::Light,
+        "Dark" => ThemeChoice::Dark,
+        _ => ThemeChoice::System,
+    };
+    u.accent = match text(look, "Accent") {
+        "Violet" | "Purple" => Accent::Violet,
+        "Amber" | "Orange" => Accent::Amber,
+        "Rose" | "Red" | "Pink" => Accent::Rose,
+        _ => Accent::Jade,
+    };
+    u.scale = number(look, "Scale", 100).clamp(80, 160) as u16;
+    (m.sanitized(), u)
+}
+
+/// One 1.x report file as a history entry.
+pub fn entry(report: &Value, at: u64) -> Option<history::Entry> {
+    let items = report.get("Items")?.as_array()?;
+    let mut out = Report::default();
+    for i in items {
+        let status = match text(i, "Status") {
+            "Updated" if flag(i, "RebootRequired", false) => Status::DoneRebootRequired,
+            "Updated" => Status::Done,
+            "Failed" => Status::Failed,
+            "Skipped" => Status::Skipped,
+            _ => continue,
+        };
+        let detail = [text(i, "From"), text(i, "To")].join(" → ");
+        out.push(Text::raw(text(i, "Name")), status, Text::raw(detail.trim_matches([' ', '→'])));
+    }
+    let when: String = text(report, "StartedAt").chars().take(16).collect();
+    Some(history::Entry {
+        at,
+        when: when.replace('T', " "),
+        module: Module::Updates,
+        title: t!("Updates (Update Center 1.x)", "Updates (Update Center 1.x)"),
+        dry_run: flag(report, "DryRun", false),
+        report: out,
+        log: Vec::new(),
+    })
+}
+
+/// "20260102-180000" (report file name) as a sortable key in Unix milliseconds (approximate).
+fn stamp_millis(name: &str) -> Option<u64> {
+    let digits: String = name.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() != 14 {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| digits[r].parse::<i64>().ok();
+    let (y, m, d, h, min, s) = (n(0..4)?, n(4..6)?, n(6..8)?, n(8..10)?, n(10..12)?, n(12..14)?);
+    // Days since 1970-01-01 of a proleptic Gregorian date.
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    u64::try_from((days * 86_400 + h * 3600 + min * 60 + s) * 1000).ok()
+}
+
+fn read_value(path: &Path) -> Option<Value> {
+    let bytes = fs::read(path).ok()?;
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
+}
+
+/// `legacy` = 1.x data folder, `machine`/`user` = OmniTune data folders.
+pub fn run(legacy: &Path, machine: &Path, user: &Path) -> std::io::Result<()> {
+    if let Some(config) = read_value(&legacy.join("config.json")) {
+        let (m, u) = settings(&config);
+        if !machine.join("machine.json").exists() {
+            store::write_json(&machine.join("machine.json"), &m)?;
+        }
+        if !user.join("settings.json").exists() {
+            store::write_json(&user.join("settings.json"), &u)?;
+        }
+    }
+    for e in fs::read_dir(legacy.join("reports")).into_iter().flatten().flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Some(at) = path.file_stem().and_then(|s| s.to_str()).and_then(stamp_millis) else { continue };
+        let target = machine.join("history").join(format!("{at}.json"));
+        if target.exists() {
+            continue;
+        }
+        if let Some(entry) = read_value(&path).and_then(|v| entry(&v, at)) {
+            store::write_json(&target, &entry)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn config_maps_to_settings() {
+        let (m, u) = settings(&json!({
+            "Language": "en",
+            "Sources": {"Store": false, "Winget": true},
+            "ExcludedPackages": ["Mozilla.Firefox", "bad id&", "Vendor.*"],
+            "Schedule": {"Type": "BiWeekly", "Time": "07:30", "DayOfWeek": "Friday", "WakeToRun": true},
+            "ScheduleAction": "Check",
+            "CleanupSchedule": "Weekly",
+            "CleanupIds": ["temp"],
+            "Appearance": {"Theme": "Dark", "Accent": "Blue", "Scale": 500}
+        }));
+        assert_eq!(m.disabled_sources, [Source::Store]);
+        assert_eq!(m.excluded, ["winget|Mozilla.Firefox", "choco|Mozilla.Firefox", "winget|Vendor.*", "choco|Vendor.*"]);
+        assert_eq!(m.schedule.frequency, Frequency::Weekly);
+        assert_eq!((m.schedule.weekday, m.schedule.time.as_str()), (4, "07:30"));
+        assert!(!m.schedule.install_updates);
+        assert_eq!(m.schedule.cleanup, ["temp"]);
+        assert_eq!((u.language, u.theme, u.scale), (Some(Lang::En), ThemeChoice::Dark, 160));
+    }
+
+    #[test]
+    fn stamps() {
+        assert_eq!(stamp_millis("report-19700102-000001"), Some(86_401_000));
+        assert_eq!(stamp_millis("last-report"), None);
+    }
+
+    #[test]
+    fn run_keeps_existing_data() {
+        let dir = std::env::temp_dir().join(format!("omni-migrate-{}", std::process::id()));
+        let (old, m, u) = (dir.join("old"), dir.join("m"), dir.join("u"));
+        fs::create_dir_all(old.join("reports")).unwrap();
+        fs::create_dir_all(&u).unwrap();
+        fs::write(old.join("config.json"), "\u{feff}{\"Language\":\"de\"}").unwrap();
+        fs::write(u.join("settings.json"), "{}").unwrap();
+        fs::write(
+            old.join("reports/report-20260102-180000.json"),
+            json!({"StartedAt": "2026-01-02T18:00:00", "Items": [{"Name": "7-Zip", "Status": "Failed"}]}).to_string(),
+        )
+        .unwrap();
+        run(&old, &m, &u).unwrap();
+        assert!(m.join("machine.json").exists());
+        assert_eq!(fs::read_to_string(u.join("settings.json")).unwrap(), "{}");
+        assert_eq!(fs::read_dir(m.join("history")).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

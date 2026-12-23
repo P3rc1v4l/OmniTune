@@ -2,6 +2,7 @@
 pub mod cleanup;
 pub mod dispatch;
 pub mod history;
+pub mod migrate;
 pub mod optimize;
 pub mod paths;
 pub mod proc;
