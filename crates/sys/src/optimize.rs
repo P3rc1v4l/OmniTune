@@ -248,6 +248,42 @@ mod tests {
         assert!(matches!(game, Status::Skipped | Status::Planned));
     }
 
+    /// Changes Windows settings. Only on a throwaway machine (the CI runner):
+    /// applies every offered tweak, takes it back and expects the same states as before.
+    #[test]
+    #[ignore = "changes Windows settings"]
+    fn live_apply_and_revert_restores_everything() {
+        if std::env::var_os("OMNI_LIVE_TESTS").is_none() {
+            return;
+        }
+        let ctx = Ctx::silent();
+        let states = || -> Vec<(String, Option<bool>)> {
+            scan(&ctx).items.into_iter().map(|i| (i.id, i.on)).collect()
+        };
+        let before = states();
+        let ids: Vec<String> =
+            before.iter().filter(|(_, on)| *on != Some(true)).map(|(id, _)| id.clone()).collect();
+        let applied = apply(&ctx, &ids);
+        let failed_apply: Vec<_> =
+            applied.outcomes.iter().filter(|o| o.status == Status::Failed).collect();
+        let changed: Vec<String> = ids
+            .iter()
+            .zip(&applied.outcomes)
+            .filter(|(_, o)| matches!(o.status, Status::Done | Status::DoneRebootRequired))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let during = states();
+        let reverted = revert(&ctx, &changed);
+        let after = states();
+        assert!(failed_apply.is_empty(), "apply failed: {failed_apply:?}");
+        for id in &changed {
+            let on = during.iter().find(|(i, _)| i == id).and_then(|(_, on)| *on);
+            assert_eq!(on, Some(true), "{id} does not read back as applied");
+        }
+        assert!(reverted.outcomes.iter().all(|o| o.status != Status::Failed), "{:?}", reverted.outcomes);
+        assert_eq!(before, after);
+    }
+
     #[test]
     fn every_catalog_op_can_be_located() {
         for t in catalog::catalog() {

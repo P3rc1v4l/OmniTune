@@ -33,18 +33,18 @@ Jedes Modul: fertig erst mit Anzeige, Aktion, Abbruch, Fehlertext, Verlaufseintr
 
 | Modul | Abnahme | Stand |
 |---|---|---|
-| Grundgerüst | Fenster, Navigation, Suche, hell/dunkel, DE/EN, Bild-Tests | offen |
-| Arbeiter/IPC | nur bekannte Operationen; fremde Gegenstelle wird abgewiesen; Abbruch | offen |
-| Updates | winget, Chocolatey, Windows Update inkl. Treiber, Store, Office, Defender, NVIDIA, Hersteller (ASUS/Dell/HP/Lenovo), Selbst-Updater, OmniTune selbst; Ausschlüsse | offen |
-| Bereinigung | Vorschau mit Größe; sicher gegen Verknüpfungen (Junctions); Browser laufen wird erkannt | offen |
-| Programme | Liste, Deinstallieren, Reste finden (mit Registry-Sicherung), Neu installieren | offen |
-| Autostart | wie Task-Manager, Schutzregeln, eigene Einträge | offen |
-| Optimierung | Windows-Einstellungen: erkennen, anwenden, prüfen, exakt zurücknehmen | offen |
-| Sicherheit | Zustand, Defender-Scans, MRT, SFC/DISM mit Fortschritt | offen |
-| System | Kennzahlen live, Laufwerke, Wiederherstellungspunkt, TRIM | offen |
-| Verlauf/Einstellungen | kopierbar, Zeitplan, Autostart, Darstellung | offen |
-| Installer/Migration | 1.7.0 aktualisiert sich über den alten Updater | offen |
-| CI/Release | MSVC-Release auf GitHub, Prüfsummen, erst Vorabversion, dann „latest" | offen |
+| Grundgerüst | Fenster, Navigation, Suche, hell/dunkel, DE/EN, Bild-Tests | fertig |
+| Arbeiter/IPC | nur bekannte Operationen; fremde Gegenstelle wird abgewiesen; Abbruch | fertig |
+| Updates | winget, Chocolatey, Windows Update inkl. Treiber, Store, Office, Defender, NVIDIA, Hersteller (ASUS/Dell/HP/Lenovo), Selbst-Updater, OmniTune selbst; Ausschlüsse | gebaut; Lesen geprüft, Installieren nie auf echter Hardware |
+| Bereinigung | Vorschau mit Größe; sicher gegen Verknüpfungen (Junctions); Browser laufen wird erkannt | gebaut; Lesen und Temp-Tests |
+| Programme | Liste, Deinstallieren, Reste finden (mit Registry-Sicherung), Neu installieren | gebaut; Deinstallieren nie echt ausgeführt |
+| Autostart | wie Task-Manager, Schutzregeln, eigene Einträge | fertig, mit eigenem Testschlüssel geprüft |
+| Optimierung | Windows-Einstellungen: erkennen, anwenden, prüfen, exakt zurücknehmen | gebaut; Anwenden/Zurücknehmen auf CI |
+| Sicherheit | Zustand, Defender-Scans, MRT, SFC/DISM mit Fortschritt | gebaut; Scans nie echt ausgeführt |
+| System | Kennzahlen live, Laufwerke, Wiederherstellungspunkt, TRIM | gebaut; Lesen geprüft |
+| Verlauf/Einstellungen | kopierbar, Zeitplan, Autostart, Darstellung | fertig |
+| Installer/Migration | 1.7.0 aktualisiert sich über den alten Updater | gebaut; Prüfung auf CI |
+| CI/Release | MSVC-Release auf GitHub, Prüfsummen, erst Vorabversion, dann „latest" | gebaut |
 
 ## Regeln für Optimierungen
 
