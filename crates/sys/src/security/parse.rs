@@ -49,7 +49,7 @@ pub fn sfc_result(text: &str) -> Sfc {
     static CLEAN: OnceLock<Regex> = OnceLock::new();
     static PENDING: OnceLock<Regex> = OnceLock::new();
     let t = clean(text).split_whitespace().collect::<Vec<_>>().join(" ");
-    if re(&UNFIXED, r"(?i)unable to fix|could not perform the requested operation|nicht repariert werden|nicht alle|konnte.{0,60}nicht (durch|aus)").is_match(&t) {
+    if re(&UNFIXED, r"(?i)unable to fix|could not perform the requested operation|nicht repariert werden|nicht alle|konnte.{0,80}nicht (durch|aus)|component metadata|Komponentenmetadaten").is_match(&t) {
         Sfc::Unfixed
     } else if re(&REPAIRED, r"(?i)successfully repaired|erfolgreich repariert").is_match(&t) {
         Sfc::Repaired
@@ -199,11 +199,16 @@ pub enum HostIssue {
 
 /// Returns (number of active entries, suspicious ones).
 pub fn hosts(text: &str) -> (usize, Vec<HostIssue>) {
-    const GUARDED: [&str; 14] = [
-        "microsoft.com", "windowsupdate.com", "windows.com", "live.com", "defender",
-        "virustotal", "kaspersky", "avast", "avg.com", "bitdefender", "eset.com", "malwarebytes",
-        "mcafee", "sophos",
+    const DOMAINS: [&str; 7] = [
+        "microsoft.com", "windowsupdate.com", "windows.com", "live.com", "avg.com", "eset.com",
+        "virustotal.com",
     ];
+    const VENDORS: [&str; 7] =
+        ["defender", "kaspersky", "avast", "bitdefender", "malwarebytes", "mcafee", "sophos"];
+    let guarded = |host: &str| {
+        DOMAINS.iter().any(|d| host.strip_suffix(d).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+            || VENDORS.iter().any(|v| host.contains(v))
+    };
     let mut count = 0;
     let mut issues = Vec::new();
     for line in text.trim_start_matches('\u{feff}').lines() {
@@ -223,7 +228,7 @@ pub fn hosts(text: &str) -> (usize, Vec<HostIssue>) {
             }
             count += 1;
             let shown: String = host.chars().take(100).collect();
-            if GUARDED.iter().any(|g| host.contains(g)) {
+            if guarded(&host) {
                 issues.push(HostIssue::Protection(shown));
             } else if public {
                 issues.push(HostIssue::Redirect(shown));
@@ -261,6 +266,10 @@ mod tests {
             ("hat beschädigte Dateien gefunden und erfolgreich repariert.", Sfc::Repaired),
             ("found corrupt files but was unable to fix some of them.", Sfc::Unfixed),
             ("hat beschädigte Dateien gefunden, konnte jedoch nicht alle reparieren.", Sfc::Unfixed),
+            // Wording of sfc.exe.mui (de-DE).
+            ("Der Windows-Ressourcenschutz hat beschädigte Dateien gefunden, die teilweise nicht repariert werden konnten.", Sfc::Unfixed),
+            ("Der Windows-Ressourcenschutz konnte den angeforderten Vorgang nicht ausführen.", Sfc::Unfixed),
+            ("hat keine Integritätsverletzungen gefunden. Er kann jedoch die Integrität des Systems nicht gewährleisten, da die Komponentenmetadaten beschädigt sind.", Sfc::Unfixed),
             ("konnte den angeforderten Vorgang nicht durchführen.", Sfc::Unfixed),
             ("There is a system repair pending which requires reboot to complete.", Sfc::PendingReboot),
             ("Es steht eine Systemreparatur aus, deren Abschluss einen Neustart erfordert.", Sfc::PendingReboot),
@@ -301,6 +310,7 @@ mod tests {
     fn hosts_and_autoruns() {
         let (n, issues) = hosts("# c\n127.0.0.1 localhost\n0.0.0.0 ads.example\n0.0.0.0 update.microsoft.com\n93.184.216.34 bank.example # x\n");
         assert_eq!(n, 3);
+        assert!(hosts("0.0.0.0 olive.com").1.is_empty());
         assert_eq!(
             issues,
             [HostIssue::Protection("update.microsoft.com".into()), HostIssue::Redirect("bank.example".into())]

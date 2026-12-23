@@ -370,7 +370,7 @@ fn dism(ctx: &Ctx, repair: bool, label: &Text) -> Done {
     }
     // 3010: success, restart required.
     if out.code != 0 && out.code != 3010 {
-        let code = out.code;
+        let code = format!("{:#010X}", out.code);
         let log = cbs_log();
         return done(Status::Failed, t!("DISM meldet Fehlercode {code}. Details: {log}", "DISM returned error code {code}. Details: {log}"));
     }

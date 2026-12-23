@@ -102,6 +102,12 @@ impl Env {
         }
     }
 
+    /// Whether reverting would do anything: something was stored, or the Windows default differs
+    /// from the applied state.
+    pub fn can_revert(&self, tweak: &Tweak) -> bool {
+        self.has_state(tweak) || tweak.ops.iter().any(|op| !is_on(op, &windows_default(op)))
+    }
+
     /// For display only: an unelevated scan also sees what the elevated worker stored.
     pub fn has_state(&self, tweak: &Tweak) -> bool {
         tweak.ops.iter().any(|op| {
@@ -294,11 +300,12 @@ pub fn read(env: &Env, op: &Op) -> Result<Prior, Text> {
             enabled: native::task_enabled(folder, name).map_err(system_error)?.ok_or_else(gone)?,
         },
         Op::HibernateOff => {
-            let value = read_value(
-                env.machine.key,
-                &format!(r"{}SYSTEM\CurrentControlSet\Control\Power", env.machine.prefix),
-                "HibernateEnabled",
-            )?;
+            let path = format!(r"{}SYSTEM\CurrentControlSet\Control\Power", env.machine.prefix);
+            // Never changed by the user: only the firmware dependent default value exists.
+            let value = match read_value(env.machine.key, &path, "HibernateEnabled")? {
+                Some(v) => Some(v),
+                None => read_value(env.machine.key, &path, "HibernateEnabledDefault")?,
+            };
             Prior::Hibernate { on: value.is_none_or(|(_, b)| b.iter().any(|x| *x != 0)) }
         }
         Op::HighPerformancePlan => Prior::Plan { guid: native::active_plan().map_err(system_error)? },

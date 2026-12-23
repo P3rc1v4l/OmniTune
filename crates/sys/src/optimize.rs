@@ -71,7 +71,8 @@ fn needs_text(needs: Needs) -> Option<Text> {
     }
 }
 
-fn item(t: &Tweak, state: State, has_state: bool) -> Item {
+/// `offered` is false for a tweak this system no longer qualifies for but that has stored state.
+fn item(t: &Tweak, state: State, has_state: bool, can_revert: bool, offered: bool) -> Item {
     let (risk_tag, risk) = match t.risk {
         Risk::Low => (Severity::Good, t!("Geringes Risiko", "Low risk")),
         Risk::Medium => (Severity::Warn, t!("Mittleres Risiko", "Medium risk")),
@@ -92,10 +93,10 @@ fn item(t: &Tweak, state: State, has_state: bool) -> Item {
         details.push((t!("Danach nötig", "Required afterwards"), n));
     }
     let mut actions = Vec::new();
-    if state != State::On {
+    if state != State::On && offered {
         actions.push(Action::Apply);
     }
-    if state == State::On || (state == State::Partial && has_state) {
+    if !offered || (state == State::On && can_revert) || (state == State::Partial && has_state) {
         actions.push(Action::Revert);
     }
     Item {
@@ -105,8 +106,8 @@ fn item(t: &Tweak, state: State, has_state: bool) -> Item {
         subtitle: t.explain.clone(),
         details,
         tag: Some((risk_tag, risk)),
-        selectable: state != State::Unknown,
-        preselect: t.recommended && t.risk == Risk::Low && matches!(state, State::Off | State::Partial),
+        selectable: state != State::Unknown && !actions.is_empty(),
+        preselect: offered && t.recommended && t.risk == Risk::Low && matches!(state, State::Off | State::Partial),
         on: (state != State::Unknown).then_some(state == State::On),
         actions,
         ..Item::default()
@@ -122,11 +123,14 @@ pub fn scan(ctx: &Ctx) -> ScanResult {
         if ctx.cancelled() {
             break;
         }
-        if !applicable(&env, &t, build) {
+        let offered = applicable(&env, &t, build);
+        let has_state = env.has_state(&t);
+        // A newer build or changed hardware must not strand a stored original.
+        if !offered && !has_state {
             continue;
         }
         let state = detect(&env, &t);
-        result.items.push(item(&t, state, env.has_state(&t)));
+        result.items.push(item(&t, state, has_state, env.can_revert(&t), offered));
     }
     if env.user.is_none() {
         result.notes.push((
@@ -158,6 +162,10 @@ fn run(ctx: &Ctx, ids: &[String], reverting: bool) -> Report {
             continue;
         }
         ctx.progress(index as f32 / ids.len() as f32, title.clone());
+        if reverting && !env.can_revert(tweak) {
+            report.push(title, Status::Skipped, t!("Entspricht bereits dem Windows-Standard", "Already the Windows default"));
+            continue;
+        }
         // Reverting is also offered for tweaks a newer build would hide.
         if !reverting && !applicable(&env, tweak, build) {
             report.push(title, Status::Skipped, t!("Auf diesem System nicht verfügbar", "Not available on this system"));
@@ -223,7 +231,7 @@ mod tests {
         let result = scan(&Ctx::silent());
         assert!(result.items.len() > 40, "{}", result.items.len());
         for i in &result.items {
-            assert!(!i.title.de.is_empty() && !i.actions.is_empty(), "{}", i.id);
+            assert!(!i.title.de.is_empty() && (i.on == Some(true) || !i.actions.is_empty()), "{}", i.id);
             assert!(!(i.preselect && i.on == Some(true)));
         }
     }
@@ -235,6 +243,9 @@ mod tests {
         assert!(matches!(r.outcomes[0].status, Status::Planned | Status::Skipped));
         assert_eq!(r.outcomes[1].status, Status::Failed);
         assert_eq!(revert(&ctx, &["explorer.file_extensions".into()]).outcomes[0].status, Status::Planned);
+        // Game Mode is on by default: without stored state there is nothing to revert.
+        let game = revert(&ctx, &["performance.game_mode".into()]).outcomes[0].status;
+        assert!(matches!(game, Status::Skipped | Status::Planned));
     }
 
     #[test]
