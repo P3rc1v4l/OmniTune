@@ -25,7 +25,7 @@ Start „Unbekannter Herausgeber“ ([docs/CODE_SIGNING.md](docs/CODE_SIGNING.md
 | **Übersicht** | Auslastung live, Zustand aller Bereiche, „Alles prüfen“ und „Empfohlenes ausführen“ |
 | **Updates** | winget, Chocolatey, Windows Update mit Treibern, Microsoft Store, Office, Defender-Signaturen, NVIDIA-Treiber, Hersteller-Treiber (ASUS, Dell, HP, Lenovo), Programme mit eigenem Updater, OmniTune selbst. Pakete lassen sich ausschließen |
 | **Bereinigung** | Temporäre Dateien, Windows-Reste, Browser- und Entwickler-Caches, mit Größe vorab. Keine Cookies, Passwörter oder Verläufe |
-| **Optimierung** | Rund 60 Windows-Einstellungen (Datenschutz, Suche, Explorer, Taskleiste, Leistung, Spiele, Energie, KI und Edge, Speicher, Komfort). Jede zeigt Risiko und Nebenwirkung und lässt sich exakt zurücknehmen |
+| **Optimierung** | Rund 60 Windows-Einstellungen (Datenschutz, Suche, Explorer, Taskleiste, Leistung, Spiele, Energie, KI und Edge, Speicher, Komfort). Jede zeigt Risiko und Nebenwirkung und lässt sich exakt zurücknehmen, auch alle auf einmal |
 | **Autostart** | Ein- und ausschalten wie im Task-Manager, geplante Aufgaben, eigene Einträge. Wichtige Windows- und Treiber-Teile sind geschützt |
 | **Programme** | Deinstallieren, Reste suchen (Ordner in den Papierkorb, Registry mit Sicherung), neu installieren |
 | **Sicherheit** | Schutzstatus, Defender-Schnell- und -Vollscan, MRT, Systemdateien und Windows-Abbild prüfen und reparieren |

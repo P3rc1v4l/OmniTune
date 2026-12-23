@@ -321,6 +321,15 @@ mod tests {
         }
         assert!(reverted.outcomes.iter().all(|o| o.status != Status::Failed), "{:?}", reverted.outcomes);
         assert_eq!(before, after);
+
+        // The same again through "undo all".
+        let some: Vec<String> = changed.iter().take(5).cloned().collect();
+        apply(&ctx, &some);
+        let undone = revert_all(&ctx);
+        assert!(undone.outcomes.iter().all(|o| o.status != Status::Failed), "{:?}", undone.outcomes);
+        assert_eq!(before, states());
+        let left: Vec<String> = scan(&ctx).items.into_iter().filter(|i| i.changed).map(|i| i.id).collect();
+        assert!(left.is_empty(), "still marked as changed: {left:?}");
     }
 
     #[test]

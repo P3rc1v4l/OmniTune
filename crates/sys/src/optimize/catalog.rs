@@ -637,7 +637,7 @@ fn gaming_energy() -> Vec<Tweak> {
             "gaming.sticky_keys", Group::Gaming,
             t!("Einrast- und Tastaturhilfe-Abfragen abschalten", "Turn off sticky keys prompts"),
             t!("Fünfmal Umschalt oder langes Halten einer Taste öffnet kein Fenster mehr mitten im Spiel.", "Pressing Shift five times or holding a key no longer opens a dialog in the middle of a game."),
-            t!("Die Tastenkürzel zum Einschalten dieser Hilfen wirken nicht mehr; in den Einstellungen bleiben sie verfügbar.", "The shortcuts that turn these aids on no longer work; they remain available in Settings."),
+            t!("Die Tastenkürzel dieser Hilfen wirken nicht mehr. Wer eine davon gerade nutzt, dem wird sie ausgeschaltet. In den Einstellungen bleiben sie verfügbar.", "The shortcuts for these aids no longer work. If you use one of them now, it gets turned off. They remain available in Settings."),
             vec![
                 cu_sz(r"Control Panel\Accessibility\StickyKeys", "Flags", "506", "510"),
                 cu_sz(r"Control Panel\Accessibility\Keyboard Response", "Flags", "122", "126"),

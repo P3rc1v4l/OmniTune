@@ -1,5 +1,5 @@
 //! Round trip time, jitter and loss to two public resolvers. Changes nothing.
-use omni_core::{Ctx, Report, Status, Text, t};
+use omni_core::{Ctx, Level, Report, Status, Text, t};
 use windows::Win32::NetworkManagement::IpHelper::{
     ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
 };
@@ -67,16 +67,17 @@ pub(super) fn test(ctx: &Ctx) -> Report {
         match stats(&times) {
             Some(Stats { average, jitter, lost }) => {
                 let sent = times.len();
-                report.push(
-                    title,
-                    Status::Done,
-                    t!(
-                        "{average} ms, Schwankung {jitter} ms, {lost} von {sent} verloren",
-                        "{average} ms, jitter {jitter} ms, {lost} of {sent} lost"
-                    ),
+                let message = t!(
+                    "{average} ms, Schwankung {jitter} ms, {lost} von {sent} verloren",
+                    "{average} ms, jitter {jitter} ms, {lost} of {sent} lost"
                 );
+                ctx.log(Level::Ok, Text::new(format!("{name}: {}", message.de), format!("{name}: {}", message.en)));
+                report.push(title, Status::Done, message);
             }
-            None => report.push(title, Status::Failed, t!("keine Antwort", "no reply")),
+            None => {
+                ctx.log(Level::Warn, t!("{name}: keine Antwort", "{name}: no reply"));
+                report.push(title, Status::Failed, t!("keine Antwort", "no reply"));
+            }
         }
     }
     report

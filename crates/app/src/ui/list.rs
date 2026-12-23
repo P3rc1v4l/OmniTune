@@ -154,8 +154,18 @@ fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
                     (Maintenance::NetworkTest, tr!(app, "Netzwerk testen", "Test network")),
                 ];
                 for (task, label) in tasks {
-                    if widgets::button(ui, label, !busy).clicked() {
+                    let mut button = widgets::button(ui, label, !busy);
+                    if task == Maintenance::NetworkTest {
+                        button = button.on_hover_text(tr!(
+                            app,
+                            "Misst mit je zehn Pings an Cloudflare (1.1.1.1) und Google (8.8.8.8).",
+                            "Sends ten pings each to Cloudflare (1.1.1.1) and Google (8.8.8.8)."
+                        ));
+                    }
+                    if button.clicked() {
                         app.run(Job::Maintain { task });
+                        // The measured values are only in the log and the history.
+                        app.show_log |= task == Maintenance::NetworkTest;
                     }
                 }
             }

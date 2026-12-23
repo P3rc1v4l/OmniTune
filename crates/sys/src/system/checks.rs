@@ -98,27 +98,50 @@ fn screen_items(items: &mut Vec<Item>) {
     }
 }
 
-/// `modules`: (rated, configured) speed in MT/s; 0 when the firmware does not say.
-fn memory_advice(modules: &[(u32, u32)]) -> Option<Text> {
-    if modules.iter().any(|&(rated, used)| used > 0 && rated > used) {
-        return Some(t!(
+#[derive(Debug, PartialEq)]
+enum Memory {
+    Slow,
+    Single,
+    /// Runs at exactly the speed the firmware calls standard: an XMP or EXPO profile may be off.
+    Standard,
+    Fine,
+}
+
+/// `modules`: (standard, configured) speed in MT/s; 0 when the firmware does not say.
+fn memory_verdict(modules: &[(u32, u32)]) -> Option<Memory> {
+    if modules.iter().all(|m| m.1 == 0) {
+        return None;
+    }
+    Some(if modules.iter().any(|&(standard, used)| used > 0 && standard > used) {
+        Memory::Slow
+    } else if modules.len() == 1 {
+        Memory::Single
+    } else if modules.iter().any(|&(standard, used)| standard == used) {
+        Memory::Standard
+    } else {
+        Memory::Fine
+    })
+}
+
+fn memory_advice(verdict: &Memory) -> Option<Text> {
+    match verdict {
+        Memory::Slow => Some(t!(
             "Der Speicher läuft langsamer als angegeben. Im BIOS das XMP- bzw. EXPO-Profil einschalten (die Angaben der Firmware können abweichen).",
             "Memory runs below its rated speed. Enable the XMP or EXPO profile in the BIOS (firmware values can be inaccurate)."
-        ));
+        )),
+        Memory::Single => Some(t!(
+            "Nur ein Speicherriegel: falls ein Steckplatz frei ist, verdoppelt ein zweiter gleicher die Bandbreite.",
+            "Only one memory module: if a slot is free, a second identical one doubles the bandwidth."
+        )),
+        Memory::Standard | Memory::Fine => None,
     }
-    (modules.len() == 1).then(|| {
-        t!(
-            "Nur ein Speicherriegel: ein zweiter gleicher Riegel verdoppelt die Speicherbandbreite.",
-            "Only one memory module: a second identical one doubles memory bandwidth."
-        )
-    })
 }
 
 fn memory_item(items: &mut Vec<Item>) {
     let Some(rows) = wmi::query(
         r"root\cimv2",
-        "SELECT Speed, ConfiguredClockSpeed FROM Win32_PhysicalMemory",
-        &["Speed", "ConfiguredClockSpeed"],
+        "SELECT Speed, ConfiguredClockSpeed, PartNumber FROM Win32_PhysicalMemory",
+        &["Speed", "ConfiguredClockSpeed", "PartNumber"],
     ) else {
         return;
     };
@@ -129,15 +152,32 @@ fn memory_item(items: &mut Vec<Item>) {
             (number(0), number(1))
         })
         .collect();
-    let Some(speed) = modules.iter().map(|m| m.1).max() else { return };
+    let speed = modules.iter().map(|m| m.1).max().unwrap_or(0);
     let count = modules.len();
+    let Some(verdict) = memory_verdict(&modules) else { return };
     finding(
         items,
         "check-memory",
         t!("Speichertakt", "Memory speed"),
         t!("{count} Riegel mit {speed} MT/s", "{count} modules at {speed} MT/s"),
-        memory_advice(&modules),
+        memory_advice(&verdict),
     );
+    if let Some(row) = items.last_mut() {
+        for part in rows.iter().filter_map(|r| r.get(2)) {
+            detail(row, t!("Modell", "Model"), part.trim());
+        }
+        if verdict == Memory::Standard {
+            row.tag = Some((Severity::Neutral, t!("Standardtakt", "standard speed")));
+            detail_text(
+                row,
+                t!("Hinweis", "Note"),
+                t!(
+                    "Läuft mit dem Standardtakt. Wird der Riegel mit höherem Takt verkauft, im BIOS das XMP- bzw. EXPO-Profil einschalten.",
+                    "Runs at standard speed. If the module is sold with a higher speed, enable the XMP or EXPO profile in the BIOS."
+                ),
+            );
+        }
+    }
 }
 
 /// Dual CCD X3D processors rely on the balanced plan to park the cores without the extra cache.
@@ -155,10 +195,21 @@ fn power_advice(scheme: &str, dual_ccd_x3d: bool) -> Option<Text> {
     }
     (dual_ccd_x3d && scheme.eq_ignore_ascii_case(HIGH_PERFORMANCE)).then(|| {
         t!(
-            "Dieser X3D-Prozessor braucht den Plan „Ausbalanciert“, damit Spiele auf den Kernen mit 3D V-Cache laufen.",
-            "This X3D processor needs the \"Balanced\" plan so that games run on the cores with 3D V-Cache."
+            "Für diesen X3D-Prozessor wird „Ausbalanciert“ empfohlen, damit Spiele auf den Kernen mit 3D V-Cache landen.",
+            "\"Balanced\" is recommended for this X3D processor so that games land on the cores with 3D V-Cache."
         )
     })
+}
+
+fn plan_name(scheme: &str, friendly: &str) -> Text {
+    match scheme.to_ascii_lowercase().as_str() {
+        "381b4222-f694-41f0-9685-ff5bb260df2e" => t!("Ausbalanciert", "Balanced"),
+        HIGH_PERFORMANCE => t!("Höchstleistung", "High performance"),
+        POWER_SAVER => t!("Energiesparmodus", "Power saver"),
+        // Indirect strings look like "@file,-15,Name"; custom plans are plain text.
+        _ if friendly.starts_with('@') => Text::raw(friendly.rsplit(',').next().unwrap_or_default()),
+        _ => Text::raw(friendly),
+    }
 }
 
 fn power_item(items: &mut Vec<Item>) {
@@ -169,13 +220,11 @@ fn power_item(items: &mut Vec<Item>) {
     }
     let plan = open(&format!(r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\{scheme}"));
     // "@%SystemRoot%\...,-15,Balanced": the readable name is the last part.
-    let name = reg_text(&plan, "FriendlyName");
-    let name = name.rsplit(',').next().unwrap_or_default().to_string();
     finding(
         items,
         "check-power",
         t!("Energiesparplan", "Power plan"),
-        Text::raw(name),
+        plan_name(&scheme, &reg_text(&plan, "FriendlyName")),
         power_advice(&scheme, needs_balanced_plan()),
     );
 }
@@ -248,8 +297,8 @@ fn process_item(items: &mut Vec<Item>) {
         Text::new(format!("{name} ({de})"), format!("{name} ({en})")),
     );
     for (name, bytes) in users.iter().take(8) {
-        let (de, _) = sizes(*bytes);
-        detail(&mut row, Text::raw(name.clone()), de);
+        let (de, en) = sizes(*bytes);
+        detail_text(&mut row, Text::raw(name.clone()), Text::new(de, en));
     }
     items.push(row);
 }
@@ -273,10 +322,11 @@ mod tests {
         assert!(refresh_too_low(60, 144));
         assert!(!refresh_too_low(59, 60));
         assert!(!refresh_too_low(1, 60), "1 means hardware default");
-        assert!(memory_advice(&[(6000, 4800), (6000, 4800)]).is_some());
-        assert!(memory_advice(&[(4800, 6000), (4800, 6000)]).is_none(), "overclocked by EXPO");
-        assert!(memory_advice(&[(0, 0), (0, 0)]).is_none());
-        assert!(memory_advice(&[(5600, 5600)]).is_some(), "single module");
+        assert_eq!(memory_verdict(&[(6000, 4800), (6000, 4800)]), Some(Memory::Slow));
+        assert_eq!(memory_verdict(&[(4800, 6000), (4800, 6000)]), Some(Memory::Fine), "EXPO on");
+        assert_eq!(memory_verdict(&[(4800, 4800), (4800, 4800)]), Some(Memory::Standard));
+        assert_eq!(memory_verdict(&[(0, 0), (0, 0)]), None);
+        assert_eq!(memory_verdict(&[(5600, 5600)]), Some(Memory::Single));
         assert!(power_advice(POWER_SAVER, false).is_some());
         assert!(power_advice(HIGH_PERFORMANCE, false).is_none());
         assert!(power_advice(HIGH_PERFORMANCE, true).is_some());

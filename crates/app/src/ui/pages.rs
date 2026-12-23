@@ -444,7 +444,7 @@ pub fn settings(app: &mut App, ui: &mut Ui, p: &Palette) {
             ui.checkbox(&mut machine.nvidia_studio, tr!(app, "NVIDIA Studio-Treiber statt Game Ready", "NVIDIA Studio driver instead of Game Ready"));
         });
         section(ui, p, tr!(app, "Absicherung vor Updates", "Safety before updates"), |ui| {
-            ui.checkbox(&mut machine.restore_point, tr!(app, "Wiederherstellungspunkt erstellen", "Create a restore point"));
+            ui.checkbox(&mut machine.restore_point, tr!(app, "Wiederherstellungspunkt vor Updates und Einstellungen", "Restore point before updates and settings"));
             ui.checkbox(&mut machine.backup_drivers, tr!(app, "Grafiktreiber vorher sichern", "Back up the graphics driver first"));
             ui.horizontal(|ui| {
                 ui.label(tr!(app, "Kein Update unter Akku", "No updates below battery"));
