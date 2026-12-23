@@ -1,3 +1,457 @@
-use omni_core::{Ctx, Report, ScanResult};
-pub fn scan(_ctx: &Ctx) -> ScanResult { ScanResult::default() }
-pub fn clean(_ctx: &Ctx, _ids: &[String]) -> Report { Report::default() }
+//! Disk cleanup: scan with real sizes and link safe deletion (see [`walk`]).
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use omni_core::util::format_bytes;
+use omni_core::{
+    Action, Cancel, Ctx, Item, Lang, Level, Report, ScanResult, Severity, Status, Text, t,
+};
+
+use crate::{paths, proc, system};
+
+mod catalog;
+#[cfg(test)]
+mod testutil;
+mod walk;
+mod win;
+
+use catalog::{Category, Kind, Roots, categories};
+use walk::{Error, Stats, walk};
+
+/// What the cleanup sees of the machine; tests point it into temporary folders.
+struct Env {
+    roots: Roots,
+    processes: fn() -> Option<HashSet<String>>,
+    /// Services, privileges, recycle bin and DISM of the real system.
+    live: bool,
+}
+
+impl Env {
+    fn system() -> Self {
+        Self { roots: Roots::system(), processes: win::running_processes, live: true }
+    }
+
+    /// The first process of `category` that is running.
+    fn blocker(&self, category: &Category) -> Option<&'static str> {
+        if category.processes.is_empty() {
+            return None;
+        }
+        // Unknown process list: treat as running rather than delete under an open app.
+        let Some(running) = (self.processes)() else { return category.processes.first().copied() };
+        category.processes.iter().copied().find(|p| running.contains(*p))
+    }
+}
+
+fn sized(bytes: u64) -> (String, String) {
+    (format_bytes(bytes, Lang::De), format_bytes(bytes, Lang::En))
+}
+
+#[derive(Default)]
+struct Measure {
+    stats: Stats,
+    present: bool,
+    denied: bool,
+    refused: bool,
+    failed: Option<u32>,
+}
+
+impl Measure {
+    fn record(&mut self, result: Result<Stats, Error>) {
+        match result {
+            Ok(s) => {
+                self.present = true;
+                self.stats.add(s);
+            }
+            Err(Error::Missing) => {}
+            Err(Error::Denied) => {
+                self.present = true;
+                self.denied = true;
+            }
+            Err(Error::Unsafe) => {
+                self.present = true;
+                self.refused = true;
+            }
+            Err(Error::Io(code)) => {
+                self.present = true;
+                self.failed = Some(code);
+            }
+        }
+    }
+}
+
+fn measure(category: &Category, cancel: &Cancel) -> Measure {
+    let mut m = Measure::default();
+    for p in &category.places {
+        if cancel.is_cancelled() {
+            break;
+        }
+        m.record(walk(&p.base, &p.rel, p.rules, false, cancel, &mut |_| {}));
+    }
+    m
+}
+
+fn places_text(category: &Category) -> Text {
+    let mut shown: Vec<String> = category
+        .places
+        .iter()
+        .map(|p| p.base.path.join(&p.rel))
+        .filter(|p| p.is_dir())
+        .map(|p| p.display().to_string())
+        .collect();
+    shown.truncate(12);
+    Text::raw(shown.join("\n"))
+}
+
+fn item(env: &Env, category: &Category, cancel: &Cancel) -> Option<Item> {
+    let mut item = Item {
+        id: category.id.into(),
+        group: category.group.clone(),
+        title: category.title.clone(),
+        subtitle: category.subtitle.clone(),
+        selectable: true,
+        preselect: category.preselect,
+        actions: vec![Action::Clean],
+        ..Item::default()
+    };
+    match category.kind {
+        Kind::Components => {}
+        Kind::RecycleBin => {
+            let (size, count) = if env.live { win::recycle_bin()? } else { (0, 0) };
+            item.size = Some(size);
+            item.details.push((t!("Elemente", "Items"), Text::raw(count.to_string())));
+        }
+        _ => {
+            let m = measure(category, cancel);
+            if !m.present {
+                return None;
+            }
+            let incomplete = m.denied || m.stats.skipped > 0;
+            // An emptied Windows.old folder stays behind; nothing left to offer.
+            if category.kind == Kind::WindowsOld && m.stats.files == 0 && !incomplete {
+                return None;
+            }
+            item.size = (!m.denied || m.stats.files > 0).then_some(m.stats.bytes);
+            item.details.push((t!("Dateien", "Files"), Text::raw(m.stats.files.to_string())));
+            item.details.push((t!("Ordner", "Folders"), places_text(category)));
+            if m.refused {
+                item.tag = Some((
+                    Severity::Warn,
+                    t!("Verknüpfung – wird ausgelassen", "Link – left out"),
+                ));
+                item.preselect = false;
+            } else if incomplete {
+                item.tag = Some((
+                    Severity::Neutral,
+                    t!("Größe nur teilweise messbar", "Size only partly known"),
+                ));
+            }
+        }
+    }
+    if env.blocker(category).is_some() {
+        item.tag = Some((Severity::Warn, t!("läuft – bitte schließen", "running – please close")));
+        item.preselect = false;
+    }
+    Some(item)
+}
+
+fn scan_in(env: &Env, ctx: &Ctx) -> ScanResult {
+    let all = categories(&env.roots);
+    let total = all.len().max(1);
+    let mut result = ScanResult::default();
+    for (i, category) in all.iter().enumerate() {
+        if ctx.cancelled() {
+            result.notes.push((
+                Severity::Warn,
+                t!("Prüfung abgebrochen; Liste unvollständig.", "Scan cancelled; list incomplete."),
+            ));
+            break;
+        }
+        ctx.progress(i as f32 / total as f32, category.title.clone());
+        result.items.extend(item(env, category, &ctx.cancel));
+    }
+    ctx.progress(1.0, t!("Fertig", "Done"));
+    result
+}
+
+pub fn scan(ctx: &Ctx) -> ScanResult {
+    scan_in(&Env::system(), ctx)
+}
+
+struct Done {
+    status: Status,
+    message: Text,
+    bytes: u64,
+}
+
+impl Done {
+    fn new(status: Status, message: Text) -> Self {
+        Self { status, message, bytes: 0 }
+    }
+}
+
+fn delete_folders(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> Done {
+    let mut m = Measure::default();
+    let mut last = Instant::now();
+    let mut blocked = None;
+    for p in &category.places {
+        if ctx.cancelled() {
+            m.stats.cancelled = true;
+            break;
+        }
+        // The app may have been started meanwhile.
+        blocked = env.blocker(category);
+        if blocked.is_some() {
+            break;
+        }
+        let before = m.stats.bytes;
+        let mut tick = |s: &Stats| {
+            if last.elapsed() >= Duration::from_millis(250) {
+                last = Instant::now();
+                let (de, en) = sized(before + s.bytes);
+                let title = &category.title;
+                ctx.progress(
+                    fraction,
+                    Text::new(
+                        format!("{}: {de} freigegeben", title.de),
+                        format!("{}: {en} freed", title.en),
+                    ),
+                );
+            }
+        };
+        m.record(walk(&p.base, &p.rel, p.rules, true, &ctx.cancel, &mut tick));
+    }
+    let (files, skipped) = (m.stats.files, m.stats.skipped);
+    let (de, en) = sized(m.stats.bytes);
+    let mut message = Text::new(
+        format!("{files} Dateien gelöscht, {de} freigegeben"),
+        format!("{files} files deleted, {en} freed"),
+    );
+    if skipped > 0 {
+        message.de.push_str(&format!("; {skipped} in Benutzung oder gesperrt"));
+        message.en.push_str(&format!("; {skipped} in use or locked"));
+    }
+    let mut status = Status::Done;
+    if m.stats.cancelled {
+        status = Status::Cancelled;
+    } else if let Some(process) = blocked {
+        if files == 0 {
+            return Done::new(Status::Skipped, t!("{process} läuft", "{process} is running"));
+        }
+        message.de.push_str(&format!("; Rest ausgelassen, {process} läuft"));
+        message.en.push_str(&format!("; rest left out, {process} is running"));
+    } else if files == 0 {
+        if m.denied {
+            status = Status::Failed;
+            message = t!("Zugriff verweigert", "Access denied");
+        } else if let Some(code) = m.failed {
+            status = Status::Failed;
+            message = t!("Fehler {code:#010x}", "Error {code:#010x}");
+        } else if m.refused {
+            status = Status::Skipped;
+            message = t!(
+                "Ordner ist eine Verknüpfung und bleibt unangetastet",
+                "Folder is a link and is left alone"
+            );
+        }
+    }
+    Done { status, message, bytes: m.stats.bytes }
+}
+
+fn clean_update_cache(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> Done {
+    let mut services = win::StoppedServices::default();
+    if env.live {
+        let busy = (env.processes)().is_none_or(|p| {
+            ["tiworker.exe", "trustedinstaller.exe", "wusa.exe"].iter().any(|n| p.contains(*n))
+        });
+        if busy {
+            return Done::new(
+                Status::Skipped,
+                t!("Windows installiert gerade Updates", "Windows is installing updates"),
+            );
+        }
+        if system::pending_reboot() {
+            return Done::new(
+                Status::Skipped,
+                t!("Zuerst neu starten: Updates warten darauf", "Restart first: updates are waiting"),
+            );
+        }
+        for name in ["wuauserv", "bits"] {
+            if let Err(e) = services.stop(name) {
+                return Done::new(
+                    Status::Skipped,
+                    t!("Dienst ließ sich nicht anhalten ({e})", "Service did not stop ({e})"),
+                );
+            }
+        }
+    }
+    delete_folders(env, ctx, category, fraction)
+}
+
+/// Last percentage of a DISM progress bar such as `[=====     45.0%     ]`.
+fn dism_percent(line: &str) -> Option<f32> {
+    let end = line.rfind('%')?;
+    let head = &line[..end];
+    let start = head.rfind(|c: char| !(c.is_ascii_digit() || c == '.' || c == ',')).map_or(0, |i| {
+        i + head[i..].chars().next().map_or(1, char::len_utf8)
+    });
+    if !line.contains('[') {
+        return None;
+    }
+    head[start..].replace(',', ".").parse::<f32>().ok().map(|v| v.clamp(0.0, 100.0))
+}
+
+fn clean_components(env: &Env, ctx: &Ctx, category: &Category) -> Done {
+    if !env.live {
+        return Done::new(Status::Skipped, t!("nicht verfügbar", "not available"));
+    }
+    let windows = paths::windows_dir();
+    let before = win::free_space(&windows);
+    let step = category.title.clone();
+    ctx.progress(None, step.clone());
+    // Interrupting component servicing is unsafe: no cancel, generous timeout.
+    let run = proc::run(
+        &paths::tool("Dism.exe"),
+        &["/Online", "/Cleanup-Image", "/StartComponentCleanup", "/NoRestart"],
+        Duration::from_secs(6 * 3600),
+        &Cancel::default(),
+        |line| {
+            if let Some(p) = dism_percent(line) {
+                ctx.progress(p / 100.0, step.clone());
+            }
+        },
+    );
+    let out = match run {
+        Ok(out) => out,
+        Err(e) => return Done::new(Status::Failed, Text::raw(e.to_string())),
+    };
+    let status = match out.code {
+        0 if !out.timed_out => Status::Done,
+        3010 => Status::DoneRebootRequired,
+        code => {
+            let line = out.last_line();
+            return Done::new(Status::Failed, t!("DISM {code}: {line}", "DISM {code}: {line}"));
+        }
+    };
+    let bytes = match (before, win::free_space(&windows)) {
+        (Some(a), Some(b)) => b.saturating_sub(a),
+        _ => 0,
+    };
+    let (de, en) = sized(bytes);
+    Done { status, message: Text::new(format!("{de} freigegeben"), format!("{en} freed")), bytes }
+}
+
+fn clean_recycle_bin(env: &Env) -> Done {
+    if !env.live {
+        return Done::new(Status::Skipped, t!("nicht verfügbar", "not available"));
+    }
+    let Some((size, count)) = win::recycle_bin() else {
+        return Done::new(
+            Status::Failed,
+            t!("Papierkorb nicht lesbar", "Recycle bin cannot be read"),
+        );
+    };
+    // Emptying an empty bin is reported as an error by the shell.
+    if count == 0 {
+        return Done::new(Status::Done, t!("bereits leer", "already empty"));
+    }
+    match win::empty_recycle_bin() {
+        Ok(()) => {
+            let (de, en) = sized(size);
+            Done {
+                status: Status::Done,
+                message: Text::new(format!("{de} freigegeben"), format!("{en} freed")),
+                bytes: size,
+            }
+        }
+        Err(e) => Done::new(Status::Failed, Text::raw(e)),
+    }
+}
+
+fn planned(env: &Env, ctx: &Ctx, category: &Category) -> Done {
+    if let Some(process) = env.blocker(category) {
+        return Done::new(Status::Skipped, t!("{process} läuft", "{process} is running"));
+    }
+    let bytes = match category.kind {
+        Kind::Components => None,
+        Kind::RecycleBin => env.live.then(win::recycle_bin).flatten().map(|b| b.0),
+        _ => Some(measure(category, &ctx.cancel).stats.bytes),
+    };
+    let message = match bytes {
+        Some(b) => {
+            let (de, en) = sized(b);
+            Text::new(format!("würde {de} freigeben"), format!("would free {en}"))
+        }
+        None => t!("würde ausgeführt", "would run"),
+    };
+    Done::new(Status::Planned, message)
+}
+
+fn clean_one(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> Done {
+    if ctx.dry_run {
+        return planned(env, ctx, category);
+    }
+    if let Some(process) = env.blocker(category) {
+        return Done::new(Status::Skipped, t!("{process} läuft", "{process} is running"));
+    }
+    match category.kind {
+        Kind::Folders => delete_folders(env, ctx, category, fraction),
+        Kind::UpdateCache => clean_update_cache(env, ctx, category, fraction),
+        Kind::WindowsOld => {
+            let privileges = if env.live { win::Privileges::backup_restore() } else { None };
+            if env.live && privileges.is_none() {
+                return Done::new(
+                    Status::Failed,
+                    t!("Administratorrechte fehlen", "Administrator rights missing"),
+                );
+            }
+            delete_folders(env, ctx, category, fraction)
+        }
+        Kind::RecycleBin => clean_recycle_bin(env),
+        Kind::Components => clean_components(env, ctx, category),
+    }
+}
+
+fn clean_in(env: &Env, ctx: &Ctx, ids: &[String]) -> Report {
+    let all = categories(&env.roots);
+    let total = ids.len().max(1);
+    let mut report = Report::default();
+    for (i, id) in ids.iter().enumerate() {
+        let Some(category) = all.iter().find(|c| c.id == id) else {
+            report.push(Text::raw(id.clone()), Status::Skipped, t!("unbekannt", "unknown"));
+            continue;
+        };
+        if ctx.cancelled() {
+            report.push(category.title.clone(), Status::Cancelled, t!("abgebrochen", "cancelled"));
+            continue;
+        }
+        let fraction = i as f32 / total as f32;
+        ctx.progress(fraction, category.title.clone());
+        let done = clean_one(env, ctx, category, fraction);
+        let level = match done.status {
+            Status::Failed => Level::Error,
+            Status::Skipped | Status::Cancelled => Level::Warn,
+            _ => Level::Ok,
+        };
+        ctx.log(
+            level,
+            Text::new(
+                format!("{}: {}", category.title.de, done.message.de),
+                format!("{}: {}", category.title.en, done.message.en),
+            ),
+        );
+        report.push(category.title.clone(), done.status, done.message);
+        if let Some(last) = report.outcomes.last_mut() {
+            last.bytes_freed = done.bytes;
+        }
+    }
+    ctx.progress(1.0, t!("Fertig", "Done"));
+    report
+}
+
+pub fn clean(ctx: &Ctx, ids: &[String]) -> Report {
+    clean_in(&Env::system(), ctx, ids)
+}
+
+#[cfg(test)]
+#[path = "cleanup/tests.rs"]
+mod tests;

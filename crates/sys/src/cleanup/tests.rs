@@ -1,0 +1,168 @@
+use std::fs;
+use std::path::Path;
+
+use super::testutil::{TempDir, junction};
+use super::*;
+
+fn no_processes() -> Option<HashSet<String>> {
+    Some(HashSet::new())
+}
+
+fn chrome_running() -> Option<HashSet<String>> {
+    Some(HashSet::from(["chrome.exe".to_string()]))
+}
+
+fn env(t: &TempDir) -> Env {
+    let at = |n: &str| t.path().join(n);
+    Env {
+        roots: Roots {
+            local: at("local"),
+            roaming: at("roaming"),
+            local_low: at("low"),
+            program_data: at("data"),
+            windows: at("drive").join("Windows"),
+        },
+        processes: no_processes,
+        live: false,
+    }
+}
+
+fn file(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, [0u8; 100]).unwrap();
+}
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_string()).collect()
+}
+
+const PROFILE: &str = r"local\Google\Chrome\User Data\Default";
+
+#[test]
+fn catalog_ids_are_unique_and_bilingual() {
+    let t = TempDir::new("catalog");
+    let all = categories(&env(&t).roots);
+    let unique: HashSet<_> = all.iter().map(|c| c.id).collect();
+    assert_eq!(unique.len(), all.len());
+    for c in &all {
+        assert!(omni_core::util::valid_item_id(c.id));
+        assert!(!c.title.de.is_empty() && !c.title.en.is_empty() && !c.subtitle.de.is_empty());
+        for p in &c.places {
+            assert!(!p.rel.is_empty() && !p.rel.to_lowercase().contains("prefetch"));
+        }
+    }
+    for off in ["recycle-bin", "dev-npm", "dev-pip", "dev-nuget", "windows-old", "component-store"] {
+        assert!(!all.iter().find(|c| c.id == off).unwrap().preselect, "{off}");
+    }
+}
+
+#[test]
+fn browser_scan_and_clean_keep_private_data() {
+    let t = TempDir::new("browser");
+    let e = env(&t);
+    let profile = t.path().join(PROFILE);
+    file(&profile.join(r"Cache\Cache_Data\f_1"));
+    file(&profile.join(r"Code Cache\js\a"));
+    for keep in ["Cookies", "Login Data", "History", r"Network\Cookies", r"Service Worker\CacheStorage\x"] {
+        file(&profile.join(keep));
+    }
+    let scan = scan_in(&e, &Ctx::silent());
+    let item = scan.items.iter().find(|i| i.id == "browser-chrome").unwrap();
+    assert_eq!(item.size, Some(200));
+    assert!(item.preselect);
+    assert!(!scan.items.iter().any(|i| i.id == "browser-edge"));
+
+    let dry = Ctx::new(|_| {}, Cancel::default(), true);
+    let r = clean_in(&e, &dry, &ids(&["browser-chrome"]));
+    assert_eq!(r.outcomes[0].status, Status::Planned);
+    assert!(profile.join(r"Cache\Cache_Data\f_1").exists());
+
+    let r = clean_in(&e, &Ctx::silent(), &ids(&["browser-chrome"]));
+    assert_eq!(r.outcomes[0].status, Status::Done);
+    assert_eq!(r.bytes_freed(), 200);
+    assert!(!profile.join(r"Cache\Cache_Data\f_1").exists());
+    assert!(profile.join("Cookies").exists() && profile.join("Login Data").exists());
+    assert!(profile.join("History").exists() && profile.join(r"Network\Cookies").exists());
+    assert!(profile.join(r"Service Worker\CacheStorage\x").exists());
+}
+
+#[test]
+fn running_browser_is_skipped() {
+    let t = TempDir::new("running");
+    let mut e = env(&t);
+    e.processes = chrome_running;
+    let cached = t.path().join(PROFILE).join(r"Cache\f_1");
+    file(&cached);
+    let scan = scan_in(&e, &Ctx::silent());
+    let item = scan.items.iter().find(|i| i.id == "browser-chrome").unwrap();
+    assert!(!item.preselect && item.tag.is_some());
+    let r = clean_in(&e, &Ctx::silent(), &ids(&["browser-chrome"]));
+    assert_eq!(r.outcomes[0].status, Status::Skipped);
+    assert!(cached.exists());
+}
+
+#[test]
+fn junctioned_profile_and_cache_are_left_alone() {
+    let t = TempDir::new("junction");
+    let e = env(&t);
+    let victim = t.path().join("victim");
+    file(&victim.join(r"Cache\keep"));
+    let user_data = t.path().join(r"local\Google\Chrome\User Data");
+    fs::create_dir_all(user_data.join("Default")).unwrap();
+    junction(&user_data.join("Profile 1"), &victim);
+    junction(&user_data.join(r"Default\Cache"), &victim);
+    let r = clean_in(&e, &Ctx::silent(), &ids(&["browser-chrome"]));
+    assert_eq!(r.outcomes[0].status, Status::Skipped);
+    assert!(victim.join(r"Cache\keep").exists());
+}
+
+#[test]
+fn windows_old_and_update_cache_in_temp() {
+    let t = TempDir::new("old");
+    let e = env(&t);
+    let drive = t.path().join("drive");
+    file(&drive.join(r"Windows.old\Users\a\f"));
+    file(&drive.join(r"Windows\SoftwareDistribution\Download\p.cab"));
+    file(&t.path().join("victim/keep"));
+    junction(&drive.join(r"Windows.old\Users\link"), &t.path().join("victim"));
+    let r = clean_in(&e, &Ctx::silent(), &ids(&["windows-old", "windows-update"]));
+    assert!(r.outcomes.iter().all(|o| o.status == Status::Done), "{:?}", r.outcomes);
+    assert_eq!(r.bytes_freed(), 200);
+    assert!(drive.join("Windows.old").exists() && !drive.join(r"Windows.old\Users").exists());
+    assert!(t.path().join("victim/keep").exists());
+}
+
+#[test]
+fn unknown_id_and_cancel() {
+    let t = TempDir::new("cancelid");
+    let e = env(&t);
+    let cached = t.path().join(PROFILE).join(r"Cache\f_1");
+    file(&cached);
+    let cancel = Cancel::default();
+    cancel.cancel();
+    let ctx = Ctx::new(|_| {}, cancel, false);
+    let r = clean_in(&e, &ctx, &ids(&["nope", "browser-chrome"]));
+    assert_eq!(r.outcomes[0].status, Status::Skipped);
+    assert_eq!(r.outcomes[1].status, Status::Cancelled);
+    assert!(cached.exists());
+}
+
+#[test]
+fn dism_progress_lines() {
+    assert_eq!(dism_percent("[==========================100.0%==========================]"), Some(100.0));
+    assert_eq!(dism_percent("[===========                20,5%                          ]"), Some(20.5));
+    assert_eq!(dism_percent("[==                          3.5%                           ]"), Some(3.5));
+    assert_eq!(dism_percent("Der Vorgang wurde erfolgreich beendet."), None);
+    assert_eq!(dism_percent("100%"), None);
+    assert_eq!(dism_percent(""), None);
+}
+
+/// Read only look at the real machine.
+#[test]
+fn real_scan_is_read_only_and_listed() {
+    let result = scan(&Ctx::silent());
+    assert!(result.items.iter().any(|i| i.id == "temp-user"));
+    for i in &result.items {
+        println!("{:24} {:>14?} {:?}", i.id, i.size, i.tag.as_ref().map(|t| &t.1.en));
+    }
+}
