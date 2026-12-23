@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds UpdateCenter-Setup-v<version>.exe with Windows' built-in IExpress.
+    Builds OmniTune-Setup-v<version>.exe with Windows' built-in IExpress.
     The EXE contains the release ZIP and a tiny launcher; double-click -> one admin prompt -> installed.
 .PARAMETER Zip
     Release ZIP to embed (UpdateCenter-v<version>.zip).
@@ -24,13 +24,13 @@ Copy-Item $Zip (Join-Path $stage 'UpdateCenter.zip')
 # IExpress cannot keep folders, so the EXE carries the ZIP and unpacks it itself.
 @'
 @echo off
-set "UCDIR=%TEMP%\UpdateCenterSetup"
+set "UCDIR=%TEMP%\OmniTuneSetup"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath $env:UCDIR -Recurse -Force -ErrorAction SilentlyContinue; Expand-Archive -LiteralPath '%~dp0UpdateCenter.zip' -DestinationPath $env:UCDIR -Force; Get-ChildItem $env:UCDIR -Recurse -File | Unblock-File; & (Join-Path $env:UCDIR 'Install.ps1')"
 '@ | Set-Content (Join-Path $stage 'setup.cmd') -Encoding ASCII
 
-$final = Join-Path (Resolve-Path $OutDir) "UpdateCenter-Setup-v$version.exe"
+$final = Join-Path (Resolve-Path $OutDir) "OmniTune-Setup-v$version.exe"
 # IExpress/makecab fail on long target paths: build inside the short staging folder, move afterwards.
-$exe = Join-Path $stage "UpdateCenter-Setup-v$version.exe"
+$exe = Join-Path $stage "OmniTune-Setup-v$version.exe"
 # IExpress is picky: CRLF line endings and all values referenced through [Strings].
 $lines = @(
     '[Version]', 'Class=IEXPRESS', 'SEDVersion=3',
@@ -39,7 +39,7 @@ $lines = @(
     'InstallPrompt=%InstallPrompt%', 'DisplayLicense=%DisplayLicense%', 'FinishMessage=%FinishMessage%', 'TargetName=%TargetName%',
     'FriendlyName=%FriendlyName%', 'AppLaunched=%AppLaunched%', 'PostInstallCmd=%PostInstallCmd%',
     'AdminQuietInstCmd=%AdminQuietInstCmd%', 'UserQuietInstCmd=%UserQuietInstCmd%', 'SourceFiles=SourceFiles',
-    '[Strings]', 'InstallPrompt=', 'DisplayLicense=', 'FinishMessage=', "TargetName=$exe", 'FriendlyName=Update Center Setup',
+    '[Strings]', 'InstallPrompt=', 'DisplayLicense=', 'FinishMessage=', "TargetName=$exe", 'FriendlyName=OmniTune Setup',
     'AppLaunched=cmd.exe /c setup.cmd', 'PostInstallCmd=<None>', 'AdminQuietInstCmd=', 'UserQuietInstCmd=',
     'FILE0="setup.cmd"', 'FILE1="UpdateCenter.zip"',
     '[SourceFiles]', "SourceFiles0=$stage\", '[SourceFiles0]', '%FILE0%=', '%FILE1%='

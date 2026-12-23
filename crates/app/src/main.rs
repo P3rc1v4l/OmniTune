@@ -11,11 +11,34 @@ mod worker;
 
 use eframe::egui;
 
+/// Neutral placeholder (petrol square with a ring), matching assets/OmniTune.ico.
+fn icon() -> egui::IconData {
+    const N: u32 = 64;
+    let n = N as f32;
+    let rgba = (0..N * N)
+        .flat_map(|i| {
+            let (x, y) = ((i % N) as f32 + 0.5, (i / N) as f32 + 0.5);
+            let r = n * 0.22;
+            let (cx, cy) = (x.clamp(r, n - r), y.clamp(r, n - r));
+            let d = (x - n / 2.0).hypot(y - n / 2.0);
+            if (x - cx).hypot(y - cy) > r {
+                [0, 0, 0, 0]
+            } else if (n * 0.20..=n * 0.31).contains(&d) {
+                [251, 250, 247, 255]
+            } else {
+                [15, 122, 98, 255]
+            }
+        })
+        .collect();
+    egui::IconData { rgba, width: N, height: N }
+}
+
 fn window() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(omni_core::product::NAME)
             .with_app_id("ALERION.OmniTune")
+            .with_icon(icon())
             .with_inner_size([1240.0, 780.0])
             .with_min_inner_size([900.0, 560.0]),
         centered: true,

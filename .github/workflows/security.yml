@@ -1,7 +1,6 @@
 name: Security check
 
-# Runs every Monday and on every push/PR: static analysis with security rules, secret scan
-# and the smoke test. A red run here means: look before the next release.
+# Weekly and on every push/PR to main: known vulnerable dependencies and a secret scan.
 on:
   schedule:
     - cron: "0 6 * * 1"
@@ -14,27 +13,15 @@ permissions:
   contents: read
 
 jobs:
-  analyze:
-    runs-on: windows-latest
+  dependencies:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: PSScriptAnalyzer (security rules)
-        shell: powershell
+      - name: Dependency audit (RustSec)
         run: |
-          Set-PSRepository PSGallery -InstallationPolicy Trusted
-          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
-          $rules = 'PSAvoidUsingInvokeExpression','PSAvoidUsingPlainTextForPassword','PSAvoidUsingConvertToSecureStringWithPlainText',
-                   'PSAvoidUsingUsernameAndPasswordParams','PSAvoidUsingComputerNameHardcoded','PSUsePSCredentialType'
-          $issues = Invoke-ScriptAnalyzer -Path . -Recurse -IncludeRule $rules -Severity Warning,Error
-          $issues | Format-Table RuleName, ScriptName, Line, Message -AutoSize
-          if ($issues) { throw "Security rules found $($issues.Count) issue(s)" }
-
-      - name: Smoke test
-        shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\smoke_test.ps1
+          rustup toolchain install stable --profile minimal
+          cargo +stable install cargo-audit --locked
+          cargo +stable audit
 
   secrets:
     runs-on: ubuntu-latest

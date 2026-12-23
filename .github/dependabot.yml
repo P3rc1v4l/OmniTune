@@ -1,7 +1,12 @@
 version: 2
 updates:
-  # The app itself has no package dependencies (Windows PowerShell 5.1 + built-in APIs);
-  # keep the CI actions current.
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      rust:
+        patterns: ["*"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
