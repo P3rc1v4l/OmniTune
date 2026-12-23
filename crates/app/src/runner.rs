@@ -15,6 +15,8 @@ use crate::ipc::{self, ToUi, ToWorker, Worker};
 pub enum Msg {
     /// `generation` as passed to [`Runner::scan`]; an older one is outdated.
     Scanned { module: Module, generation: u64, result: ScanResult },
+    /// What a still running scan already knows.
+    Early { module: Module, generation: u64, result: ScanResult },
     Leftovers { app_id: String, result: ScanResult },
     Event { seq: u64, event: Event },
     /// `not_started`: there is no administrator process (UAC declined), nothing was done.
@@ -90,7 +92,8 @@ impl Runner {
     pub fn scan(&self, module: Module, generation: u64) {
         let sink = self.sink.clone();
         std::thread::spawn(move || {
-            let result = guarded(|| dispatch::scan(module, &Ctx::silent()));
+            let early = |result| sink.send(Msg::Early { module, generation, result });
+            let result = guarded(|| dispatch::scan_with(module, &Ctx::silent(), &early));
             sink.send(Msg::Scanned { module, generation, result });
         });
     }

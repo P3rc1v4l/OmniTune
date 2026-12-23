@@ -2,6 +2,7 @@
 //! few command line switches.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod cache;
 mod exec;
 mod ipc;
 mod runner;
@@ -40,7 +41,9 @@ fn window() -> eframe::Result {
             .with_app_id("ALERION.OmniTune")
             .with_icon(icon())
             .with_inner_size([1240.0, 780.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_min_inner_size([900.0, 620.0])
+            // The window draws its own title bar.
+            .with_decorations(false),
         centered: true,
         ..Default::default()
     };
@@ -49,7 +52,7 @@ fn window() -> eframe::Result {
         options,
         Box::new(|cc| {
             ui::theme::fonts(&cc.egui_ctx);
-            Ok(Box::new(ui::App::new(&cc.egui_ctx)))
+            Ok(Box::new(ui::App::new(&cc.egui_ctx, true)))
         }),
     )
 }

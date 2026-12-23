@@ -2,6 +2,26 @@
 
 Alle relevanten Änderungen an OmniTune (bis v1.7.0 „Update Center“, bis v1.2.0 „ALERION Update“). Format nach *Keep a Changelog*, Versionierung nach SemVer.
 
+## [3.0.0] - 2026-12-23
+### Added
+- **Neue Oberfläche**: eigene Titelleiste (ohne Windows-Rahmen) mit Suche über alle Seiten,
+  Einstellungen und Einträge; gegliederte, einklappbare Seitenleiste.
+- **Neue Startseite**: wie viele Bereiche in Ordnung sind, die nächsten Schritte mit Begründung und
+  Rücknahme-Hinweis, „Alles Empfohlene ausführen“, Bereichskacheln, Live-Werte, bisher Erledigtes.
+- **Einrichtungsassistent** beim ersten Start: Sprache, Design, Ziele, Absicherung und Wartung.
+- **Einstellungen** in Kategorien mit Suche: Design-Vorschau, Akzentfarbe, Dichte, Größe,
+  Seitenleiste, Animationen, Sprache, Startseite, Prüfen beim Start, Ziele, erweiterte Werkzeuge,
+  jeweils mit „Standard wiederherstellen“.
+- Nachfrage, wenn das Fenster während eines Vorgangs geschlossen wird.
+
+### Changed
+- Alle Bereiche werden beim Start im Hintergrund geprüft. Das letzte Ergebnis erscheint sofort
+  (nur zur Ansicht, bis die neue Prüfung da ist).
+- Update-Suche: Ergebnisse der schnellen Quellen erscheinen, während Windows Update noch sucht.
+- „Probelauf“ ist jetzt eine Wahl im Bestätigungsfenster statt ein Schalter in der Kopfzeile.
+- MRT, Systemdatei- und Abbildprüfung und eigene Autostart-Einträge stehen unter „Erweiterte
+  Werkzeuge“ (Einstellungen, Verhalten).
+
 ## [2.1.0] - 2026-12-23
 ### Added
 - **Leistungs-Check** (Seite „System“): Bildwiederholrate unter dem Möglichen, Arbeitsspeicher unter

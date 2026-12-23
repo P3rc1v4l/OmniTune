@@ -191,11 +191,16 @@ fn duplicate_of_winget(selfupdater_id: &str, winget_ids: &[&str]) -> bool {
 type Scanned = Result<Vec<Candidate>, Text>;
 
 pub fn scan(ctx: &Ctx, settings: &MachineSettings) -> ScanResult {
+    scan_with(ctx, settings, &|_| {})
+}
+
+/// Windows Update alone can take far longer than all other sources together, so `early` gets
+/// what the others found while it is still searching.
+pub fn scan_with(ctx: &Ctx, settings: &MachineSettings, early: &dyn Fn(ScanResult)) -> ScanResult {
     let on = |s: Source| !settings.disabled_sources.contains(&s);
-    let mut result = ScanResult::default();
     ctx.progress(None, t!("Suche nach Updates …", "Checking for updates …"));
 
-    let (mut found, vendor, selfup) = std::thread::scope(|scope| {
+    let result = std::thread::scope(|scope| {
         let mut jobs: Vec<(Source, std::thread::ScopedJoinHandle<'_, Scanned>)> = Vec::new();
         let mut spawn = |source: Source, f: fn(&Ctx, &MachineSettings) -> Scanned| {
             if on(source) {
@@ -204,18 +209,28 @@ pub fn scan(ctx: &Ctx, settings: &MachineSettings) -> ScanResult {
         };
         spawn(Source::Winget, winget::scan);
         spawn(Source::Chocolatey, choco::scan);
-        spawn(Source::WindowsUpdate, wua::scan);
         spawn(Source::Store, store_office::scan_store);
         spawn(Source::Office, store_office::scan_office);
         spawn(Source::Defender, defender::scan);
         spawn(Source::Nvidia, nvidia::scan);
         spawn(Source::OmniTune, selfupdate::scan);
+        // Last: the one everything else should not wait for.
+        spawn(Source::WindowsUpdate, wua::scan);
         let vendor = on(Source::Vendor).then(|| scope.spawn(|| vendor::scan(ctx, settings)));
         let selfup =
             on(Source::SelfUpdater).then(|| scope.spawn(|| selfupdaters::scan(ctx, settings)));
 
         let mut found: Vec<(Source, Scanned)> = Vec::new();
         let total = jobs.len().max(1);
+        let mut vendor = vendor;
+        let mut selfup = selfup;
+        let mut others: Option<(Found, Found)> = None;
+        let mut collect_others = || {
+            (
+                vendor.take().and_then(|h| h.join().ok()).unwrap_or_default(),
+                selfup.take().and_then(|h| h.join().ok()).unwrap_or_default(),
+            )
+        };
         for (i, (source, handle)) in jobs.into_iter().enumerate() {
             let group = group_of(source);
             let step = Text::new(
@@ -223,20 +238,46 @@ pub fn scan(ctx: &Ctx, settings: &MachineSettings) -> ScanResult {
                 format!("Checking {}", group.en),
             );
             ctx.progress(i as f32 / total as f32, step);
+            if source == Source::WindowsUpdate && !handle.is_finished() {
+                let (vendor, selfup) = others.get_or_insert_with(&mut collect_others).clone();
+                let mut first = assemble(found.clone(), vendor, selfup, settings);
+                first.notes.push((
+                    Severity::Neutral,
+                    t!("Windows Update wird noch geprüft …", "Still checking Windows Update …"),
+                ));
+                early(first);
+            }
             let scanned = handle.join().unwrap_or_else(|_| {
                 Err(t!("Prüfung abgebrochen (interner Fehler)", "Check aborted (internal error)"))
             });
             found.push((source, scanned));
         }
-        (
-            found,
-            vendor.and_then(|h| h.join().ok()).unwrap_or_default(),
-            selfup.and_then(|h| h.join().ok()).unwrap_or_default(),
-        )
+        let (vendor, selfup) = others.unwrap_or_else(&mut collect_others);
+        assemble(found, vendor, selfup, settings)
     });
+    for (severity, note) in &result.notes {
+        if *severity == Severity::Warn {
+            ctx.log(Level::Warn, note.clone());
+        }
+    }
+    ctx.progress(1.0, t!("Prüfung abgeschlossen", "Check finished"));
+    result
+}
 
+type Notes = Vec<(Severity, Text)>;
+/// Items and notes of a source that answers with ready made rows.
+type Found = (Vec<Item>, Notes);
+
+/// Builds the list from what the sources answered.
+fn assemble(
+    found: Vec<(Source, Scanned)>,
+    (vendor_items, vendor_notes): (Vec<Item>, Notes),
+    (self_items, self_notes): (Vec<Item>, Notes),
+    settings: &MachineSettings,
+) -> ScanResult {
+    let mut result = ScanResult::default();
     let mut candidates = Vec::new();
-    for (source, scanned) in found.drain(..) {
+    for (source, scanned) in found {
         match scanned {
             Ok(mut list) => candidates.append(&mut list),
             Err(e) => {
@@ -245,7 +286,6 @@ pub fn scan(ctx: &Ctx, settings: &MachineSettings) -> ScanResult {
                     format!("{}: {}", group.de, e.de),
                     format!("{}: {}", group.en, e.en),
                 );
-                ctx.log(Level::Warn, note.clone());
                 result.notes.push((Severity::Warn, note));
             }
         }
@@ -255,8 +295,6 @@ pub fn scan(ctx: &Ctx, settings: &MachineSettings) -> ScanResult {
         .filter(|c| c.source == Source::Winget)
         .map(|c| c.id.as_str())
         .collect();
-    let (vendor_items, vendor_notes) = vendor;
-    let (self_items, self_notes) = selfup;
     let mut foreign: Vec<Item> = vendor_items
         .into_iter()
         .map(|i| foreign_item(Source::Vendor, i, settings))
@@ -271,7 +309,6 @@ pub fn scan(ctx: &Ctx, settings: &MachineSettings) -> ScanResult {
     result.notes.extend(self_notes);
     result.items = candidates.into_iter().map(|c| to_item(c, settings)).collect();
     result.items.append(&mut foreign);
-    ctx.progress(1.0, t!("Prüfung abgeschlossen", "Check finished"));
     result
 }
 

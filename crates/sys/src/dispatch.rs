@@ -15,6 +15,14 @@ fn report(report: Report) -> JobOutput {
     JobOutput { report, scan: None }
 }
 
+/// Like [`scan`], but a slow source does not hold back what is already known.
+pub fn scan_with(module: Module, ctx: &Ctx, early: &dyn Fn(ScanResult)) -> ScanResult {
+    match module {
+        Module::Updates => updates::scan_with(ctx, &store::machine_settings(), early),
+        _ => scan(module, ctx),
+    }
+}
+
 /// Read only; safe to call unelevated (items that need more rights are noted).
 pub fn scan(module: Module, ctx: &Ctx) -> ScanResult {
     match module {

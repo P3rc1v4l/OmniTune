@@ -1,6 +1,10 @@
 //! Window state and frame: navigation, search, status bar, confirmation dialogs.
 mod list;
+mod onboarding;
 mod pages;
+mod settings;
+mod shell;
+mod start;
 pub mod theme;
 mod widgets;
 #[cfg(test)]
@@ -8,14 +12,14 @@ mod tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText};
-use egui_phosphor::regular as icon;
+use eframe::egui::{self, Key, Modifiers};
 use omni_core::job::Job;
 use omni_core::settings::{MachineSettings, UserSettings};
-use omni_core::{Action, Event, Item, Lang, Level, Module, Report, ScanResult, Severity, Status, product, t};
+use omni_core::{Action, Event, Item, Lang, Level, Module, Report, ScanResult, Severity, Status, t};
 use omni_sys::dispatch::JobOutput;
 use omni_sys::{history, store, system};
 
+use crate::cache::{self, Cache};
 use crate::runner::{Msg, Runner};
 use theme::Palette;
 
@@ -45,6 +49,11 @@ pub struct ModuleState {
     pub generation: u64,
     pub selected: HashSet<String>,
     pub focused: Option<String>,
+    /// The result comes from the cache of an earlier start (Unix seconds); it is only shown,
+    /// nothing can be done with it until the fresh scan has arrived.
+    pub stale: Option<u64>,
+    /// The result is what the fast sources found; the rest is still being searched.
+    pub partial: bool,
 }
 
 impl ModuleState {
@@ -55,8 +64,15 @@ impl ModuleState {
     /// Takes over a scan. The first one ticks what is recommended, later ones keep the ticks.
     fn apply(&mut self, result: ScanResult) {
         self.scanning = false;
+        let first = self.result.is_none() || self.stale.take().is_some();
         let ids: HashSet<&str> = result.items.iter().map(|i| i.id.as_str()).collect();
-        if self.result.is_none() {
+        // Rows the fast sources did not have yet are new: tick them like on a first scan.
+        if std::mem::take(&mut self.partial) && !first {
+            let known: HashSet<&str> = self.items().iter().map(|i| i.id.as_str()).collect();
+            let new: Vec<String> = result.items.iter().filter(|i| i.preselect && i.selectable && !known.contains(i.id.as_str())).map(|i| i.id.clone()).collect();
+            self.selected.extend(new);
+        }
+        if first {
             self.selected = result.items.iter().filter(|i| i.preselect && i.selectable).map(|i| i.id.clone()).collect();
         } else {
             self.selected.retain(|id| ids.contains(id.as_str()));
@@ -154,24 +170,46 @@ pub struct App {
     pub metrics: Vec<system::Metrics>,
     pub last_sample: f64,
     pub add_startup: (String, String),
+    /// Text in the filter field of a list page.
+    pub filter: String,
+    pub settings_tab: settings::Tab,
+    pub settings_filter: String,
+    pub wizard: Option<onboarding::Wizard>,
+    cache: Cache,
+    /// False in tests: nothing of the user's profile is read or written.
+    persist: bool,
+    /// Check every area with the first frame.
+    launch_scan: bool,
+    /// The window was asked to close while something is running.
+    close_asked: bool,
+    close_confirmed: bool,
     themed: bool,
     focus_search: bool,
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context) -> Self {
-        let user = store::user_settings();
+    pub fn new(ctx: &egui::Context, persist: bool) -> Self {
+        let user = if persist { store::user_settings() } else { UserSettings { onboarded: true, ..UserSettings::default() } };
         let lang = user.language.unwrap_or_else(store::system_language);
-        let page = user.start_page;
+        let cache = if persist { Cache::load() } else { Cache::none() };
+        let modules = cache
+            .areas()
+            .map(|(module, c)| {
+                let state = ModuleState { result: Some(c.result.clone()), stale: Some(c.at), ..ModuleState::default() };
+                (module, state)
+            })
+            .collect();
         Self {
             runner: Runner::new(ctx.clone()),
             lang,
-            page,
+            page: user.start_page,
+            wizard: (!user.onboarded).then(onboarding::Wizard::default),
+            launch_scan: persist && (user.scan_on_start || !user.onboarded),
             user,
             machine: store::machine_settings(),
             saved_machine: store::machine_settings(),
             search: String::new(),
-            modules: HashMap::new(),
+            modules,
             running: None,
             queue: VecDeque::new(),
             confirm: None,
@@ -180,16 +218,36 @@ impl App {
             last_report: None,
             log: Vec::new(),
             show_log: false,
-            history: history::list(200),
+            history: if persist { history::list(200) } else { Vec::new() },
             history_index: 0,
             dry_run: false,
             sampler: system::Sampler::default(),
             metrics: Vec::new(),
             last_sample: -10.0,
             add_startup: (String::new(), String::new()),
+            filter: String::new(),
+            settings_tab: settings::Tab::default(),
+            settings_filter: String::new(),
+            cache,
+            persist,
+            close_asked: false,
+            close_confirmed: false,
             themed: false,
             focus_search: false,
         }
+    }
+
+    /// Switches the page; what belonged to the old one is dropped.
+    pub fn open(&mut self, module: Module) {
+        if self.page != module {
+            self.filter.clear();
+        }
+        self.page = module;
+    }
+
+    /// Rows from the cache cannot be acted on.
+    pub fn is_stale(&self, module: Module) -> bool {
+        self.modules.get(&module).is_some_and(|s| s.stale.is_some())
     }
 
     pub fn state(&mut self, module: Module) -> &mut ModuleState {
@@ -217,6 +275,9 @@ impl App {
     pub fn save_user(&mut self) {
         self.lang = self.user.language.unwrap_or_else(store::system_language);
         self.themed = false;
+        if !self.persist {
+            return;
+        }
         if let Err(e) = store::save_user_settings(&self.user) {
             self.log.push((Level::Warn, e.to_string()));
         }
@@ -270,7 +331,7 @@ impl App {
 
     /// Turns a row or toolbar action into a job, asking first when something gets removed or changed.
     pub fn act(&mut self, module: Module, action: Action, ids: Vec<String>) {
-        if ids.is_empty() {
+        if ids.is_empty() || self.is_stale(module) {
             return;
         }
         let names: Vec<String> = ids.iter().map(|id| self.item_title(module, id)).collect();
@@ -342,7 +403,19 @@ impl App {
             Msg::Scanned { module, generation, result } => {
                 let state = self.modules.entry(module).or_default();
                 if state.generation == generation {
+                    if !result.items.is_empty() {
+                        self.cache.put(module, &result);
+                    }
                     state.apply(result);
+                }
+            }
+            Msg::Early { module, generation, result } => {
+                let state = self.modules.entry(module).or_default();
+                // A complete earlier list stays until the new one is complete too.
+                if state.generation == generation && (state.result.is_none() || state.stale.is_some()) {
+                    state.apply(result);
+                    state.scanning = true;
+                    state.partial = true;
                 }
             }
             Msg::Leftovers { app_id, result } => {
@@ -449,218 +522,59 @@ impl App {
         }
     }
 
-    fn nav(&mut self, ui: &mut egui::Ui, p: &Palette, module: Module, glyph: &str, label: &str) {
-        let state = self.modules.get(&module);
-        let busy = state.is_some_and(|s| s.scanning) || self.running.as_ref().is_some_and(|r| r.module == module);
-        let badge = state.and_then(|s| pages::badge(self, module, s));
-        if widgets::nav(ui, p, glyph, label, self.page == module, badge, busy).clicked() {
-            self.page = module;
-        }
-    }
-
-    fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            widgets::title(ui, p, product::NAME, 18.0);
-        });
-        ui.add_space(12.0);
-        let entries = [
-            (Module::Overview, icon::GAUGE, tr!(self, "Übersicht", "Overview")),
-            (Module::Updates, icon::ARROWS_CLOCKWISE, "Updates"),
-            (Module::Cleanup, icon::BROOM, tr!(self, "Bereinigung", "Cleanup")),
-            (Module::Optimize, icon::SLIDERS_HORIZONTAL, tr!(self, "Optimierung", "Optimize")),
-            (Module::Startup, icon::ROCKET_LAUNCH, tr!(self, "Autostart", "Startup")),
-            (Module::Programs, icon::SQUARES_FOUR, tr!(self, "Programme", "Programs")),
-            (Module::Security, icon::SHIELD_CHECK, tr!(self, "Sicherheit", "Security")),
-            (Module::System, icon::DESKTOP_TOWER, "System"),
-        ];
-        for (module, glyph, label) in entries {
-            self.nav(ui, p, module, glyph, label);
-        }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            let settings = tr!(self, "Einstellungen", "Settings");
-            let history = tr!(self, "Verlauf", "History");
-            self.nav(ui, p, Module::Settings, icon::GEAR_SIX, settings);
-            self.nav(ui, p, Module::History, icon::CLOCK_COUNTER_CLOCKWISE, history);
-        });
-    }
-
-    fn topbar(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        ui.horizontal(|ui| {
-            let title = match self.page {
-                Module::Overview => tr!(self, "Übersicht", "Overview"),
-                Module::Updates => "Updates",
-                Module::Cleanup => tr!(self, "Bereinigung", "Cleanup"),
-                Module::Optimize => tr!(self, "Optimierung", "Optimize"),
-                Module::Startup => tr!(self, "Autostart", "Startup"),
-                Module::Programs => tr!(self, "Programme", "Programs"),
-                Module::Security => tr!(self, "Sicherheit", "Security"),
-                Module::System => "System",
-                Module::History => tr!(self, "Verlauf", "History"),
-                Module::Settings => tr!(self, "Einstellungen", "Settings"),
-            };
-            ui.allocate_ui_with_layout(egui::vec2(200.0, 30.0), Layout::left_to_right(Align::Center), |ui| {
-                widgets::title(ui, p, title, 20.0);
-            });
-            let hint = format!("{}  {}", icon::MAGNIFYING_GLASS, tr!(self, "Suchen (Strg+F)", "Search (Ctrl+F)"));
-            let width = (ui.available_width() - 180.0).clamp(160.0, 420.0);
-            let search = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(hint).desired_width(width).margin(egui::Margin::symmetric(10, 6)));
-            if std::mem::take(&mut self.focus_search) {
-                search.request_focus();
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = tr!(self, "Probelauf", "Dry run");
-                let help = tr!(
-                    self,
-                    "Zeigt nur, was passieren würde. Nichts wird geändert.",
-                    "Only shows what would happen. Nothing is changed."
-                );
-                ui.label(RichText::new(label).color(if self.dry_run { p.signal } else { p.quiet }));
-                if widgets::switch(ui, p, self.dry_run, true, label).on_hover_text(help).clicked() {
-                    self.dry_run = !self.dry_run;
-                }
-            });
-        });
-    }
-
-    fn statusbar(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        if self.show_log && !self.log.is_empty() {
-            let mut text: String = self.log.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
-            egui::ScrollArea::vertical().max_height(180.0).stick_to_bottom(true).show(ui, |ui| {
-                let mut view = text.as_str();
-                ui.add(egui::TextEdit::multiline(&mut view).desired_width(f32::INFINITY).font(egui::TextStyle::Small));
-            });
-            text.clear();
-            ui.separator();
-        }
-        ui.horizontal(|ui| {
-            let mut cancel = false;
-            if let Some(r) = &self.running {
-                ui.add(egui::Spinner::new().size(14.0).color(p.signal));
-                let dry = if r.dry_run { tr!(self, " (Probelauf)", " (dry run)") } else { "" };
-                ui.label(RichText::new(format!("{}{dry}", r.title)).font(theme::semi(13.0)));
-                if let Some(f) = r.fraction {
-                    ui.add(egui::ProgressBar::new(f).desired_width(160.0).fill(p.signal).show_percentage());
-                }
-                let step = if r.cancelling { tr!(self, "wird abgebrochen …", "cancelling …") } else { r.step.as_str() };
-                ui.add(egui::Label::new(RichText::new(step).color(p.quiet)).truncate());
-                cancel = !r.cancelling;
-            } else if let Some((title, report)) = &self.last_report {
-                let severity = pages::report_severity(report);
-                let summary = pages::summary(self.lang, report);
-                widgets::pill(ui, p, severity, &summary);
-                ui.label(title);
-                if ui.link(tr!(self, "Details im Verlauf", "Details in history")).clicked() {
-                    self.page = Module::History;
-                }
-            } else {
-                ui.label(RichText::new(tr!(self, "Bereit", "Ready")).color(p.quiet));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !self.log.is_empty() {
-                    let label = if self.show_log { tr!(self, "Protokoll ausblenden", "Hide log") } else { tr!(self, "Protokoll", "Log") };
-                    if ui.button(label).clicked() {
-                        self.show_log = !self.show_log;
-                    }
-                }
-                if cancel && ui.button(tr!(self, "Abbrechen", "Cancel")).clicked() {
-                    self.queue.clear();
-                    self.runner.cancel();
-                    if let Some(r) = self.running.as_mut() {
-                        r.cancelling = true;
-                    }
-                }
-                ui.label(RichText::new(format!("v{}", product::VERSION)).color(p.quiet).small());
-            });
-        });
-    }
-
-    fn confirm_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
-        let Some(c) = &self.confirm else { return };
-        let mut decided = None;
-        let modal = egui::Modal::new(egui::Id::unique("confirm")).backdrop_color(p.veil).show(ctx, |ui| {
-            ui.set_width(440.0);
-            widgets::title(ui, p, &c.title, 17.0);
-            ui.add_space(6.0);
-            if self.dry_run {
-                widgets::pill(ui, p, Severity::Good, tr!(self, "Probelauf: nichts wird geändert", "Dry run: nothing is changed"));
-            }
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                for line in &c.lines {
-                    ui.add(egui::Label::new(line).truncate());
-                }
-            });
-            ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ok = tr!(self, "Ausführen", "Run");
-                let clicked = if c.danger && !self.dry_run {
-                    ui.add(egui::Button::new(RichText::new(ok).color(p.crit)).fill(p.crit_soft)).clicked()
-                } else {
-                    widgets::primary(ui, p, ok, true).clicked()
-                };
-                if clicked {
-                    decided = Some(true);
-                }
-                if ui.button(tr!(self, "Abbrechen", "Cancel")).clicked() {
-                    decided = Some(false);
-                }
-            });
-        });
-        if modal.should_close() {
-            decided.get_or_insert(false);
-        }
-        if let Some(yes) = decided
-            && let Some(c) = self.confirm.take()
-            && yes
-        {
-            for job in c.jobs {
-                self.run(job);
-            }
-        }
-    }
-
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if !self.themed {
             self.themed = true;
-            theme::apply(&ctx, self.user.theme, self.user.accent);
+            theme::apply(&ctx, &self.user);
             ctx.set_zoom_factor(f32::from(self.user.scale.clamp(80, 160)) / 100.0);
+        }
+        if std::mem::take(&mut self.launch_scan) {
+            for module in SCAN_MODULES {
+                self.scan(module);
+            }
         }
         self.handle_messages();
         if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
             self.focus_search = true;
         }
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) && SCAN_MODULES.contains(&self.page) {
-            self.scan(self.page);
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
+            if SCAN_MODULES.contains(&self.page) {
+                self.scan(self.page);
+            } else if self.page == Module::Overview {
+                for module in SCAN_MODULES {
+                    self.scan(module);
+                }
+            }
+        }
+        // Closing kills a running job, so ask first.
+        if ctx.input(|i| i.viewport().close_requested()) && self.running.is_some() && !self.close_confirmed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_asked = true;
         }
         let p = self.palette(ui);
-        let margin = |x, y| egui::Margin::symmetric(x, y);
-        egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(p.surface).inner_margin(margin(14, 6)))
-            .show(ui, |ui| self.statusbar(ui, &p));
-        egui::Panel::left("nav")
-            .exact_size(212.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(p.surface).inner_margin(margin(8, 8)))
-            .show(ui, |ui| self.sidebar(ui, &p));
-        egui::Panel::top("top")
-            .frame(egui::Frame::new().fill(p.ground).inner_margin(margin(18, 12)))
-            .show_separator_line(false)
-            .show(ui, |ui| self.topbar(ui, &p));
-        list::detail_panel(self, ui, &p);
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(p.ground).inner_margin(margin(18, 4)))
-            .show(ui, |ui| match self.page {
-                Module::Overview => pages::overview(self, ui, &p),
+        shell::title_bar(self, ui, &p);
+        if self.wizard.is_some() {
+            onboarding::page(self, ui, &p);
+        } else {
+            shell::status_bar(self, ui, &p);
+            shell::sidebar(self, ui, &p);
+            list::detail_panel(self, ui, &p);
+            let frame = egui::Frame::new().fill(p.ground).inner_margin(egui::Margin::symmetric(22, 14));
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| match self.page {
+                Module::Overview => start::page(self, ui, &p),
                 Module::History => pages::history(self, ui, &p),
-                Module::Settings => pages::settings(self, ui, &p),
+                Module::Settings => settings::page(self, ui, &p),
                 module => list::page(self, ui, &p, module),
             });
+        }
+        shell::search_results(self, &ctx, &p);
         list::leftover_dialog(self, &ctx, &p);
-        self.confirm_dialog(&ctx, &p);
+        shell::confirm_dialog(self, &ctx, &p);
+        shell::close_dialog(self, &ctx, &p);
+        shell::window_edges(&ctx);
         // Keep the live metrics moving only where they are visible.
-        if matches!(self.page, Module::Overview | Module::System) {
+        if self.wizard.is_none() && matches!(self.page, Module::Overview | Module::System) {
             let now = ui.input(|i| i.time);
             if now - self.last_sample >= 1.0 {
                 self.last_sample = now;
@@ -670,6 +584,18 @@ impl App {
                 }
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+        }
+    }
+
+    /// How long ago a cached scan was made, in words.
+    pub fn age(&self, at: u64) -> String {
+        let minutes = cache::now().saturating_sub(at) / 60;
+        let de = self.lang == Lang::De;
+        match minutes {
+            0..=1 => (if de { "gerade eben" } else { "just now" }).to_string(),
+            2..=119 => if de { format!("vor {minutes} Minuten") } else { format!("{minutes} minutes ago") },
+            120..=2879 => if de { format!("vor {} Stunden", minutes / 60) } else { format!("{} hours ago", minutes / 60) },
+            _ => if de { format!("vor {} Tagen", minutes / 1440) } else { format!("{} days ago", minutes / 1440) },
         }
     }
 

@@ -23,7 +23,23 @@ pub enum Accent {
     Rose,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+/// What the user wants from the program; decides the order of the recommendations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Goal {
+    Gaming,
+    Privacy,
+    Storage,
+    Work,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserSettings {
     pub language: Option<Lang>,
@@ -32,6 +48,16 @@ pub struct UserSettings {
     /// UI scale in percent (80..=160).
     pub scale: u16,
     pub start_page: crate::Module,
+    /// The first run assistant was finished or skipped.
+    pub onboarded: bool,
+    pub density: Density,
+    pub sidebar_collapsed: bool,
+    pub animations: bool,
+    /// Also shows tools and details only experienced users need.
+    pub expert: bool,
+    /// Check every area right after the program starts.
+    pub scan_on_start: bool,
+    pub goals: Vec<Goal>,
 }
 
 impl Default for UserSettings {
@@ -42,6 +68,13 @@ impl Default for UserSettings {
             accent: Accent::Jade,
             scale: 100,
             start_page: crate::Module::Overview,
+            onboarded: false,
+            density: Density::Comfortable,
+            sidebar_collapsed: false,
+            animations: true,
+            expert: false,
+            scan_on_start: true,
+            goals: Vec::new(),
         }
     }
 }
@@ -145,6 +178,15 @@ impl MachineSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_of_the_previous_version_keep_their_values() {
+        let old = r#"{"language":"En","theme":"Dark","accent":"Rose","scale":130,"start_page":"Cleanup"}"#;
+        let s: UserSettings = serde_json::from_str(old).unwrap();
+        assert_eq!((s.language, s.theme, s.accent, s.scale), (Some(Lang::En), ThemeChoice::Dark, Accent::Rose, 130));
+        assert_eq!(s.start_page, crate::Module::Cleanup);
+        assert!(!s.onboarded && s.scan_on_start && s.animations && !s.expert);
+    }
 
     #[test]
     fn irreversible_cleanups_never_stay_in_the_schedule() {

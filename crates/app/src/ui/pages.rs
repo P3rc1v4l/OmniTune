@@ -1,15 +1,13 @@
-//! Overview, history and settings.
-use eframe::egui::{self, Align, Layout, RichText, Ui};
+//! History and what several pages show: summaries, findings and live figures.
+use eframe::egui::{self, RichText, Ui};
 use egui_phosphor::regular as icon;
-use omni_core::job::Job;
-use omni_core::settings::{Accent, Frequency, NEVER_UNATTENDED, ThemeChoice};
-use omni_core::util::{format_bytes, valid_time};
-use omni_core::{Action, Item, Lang, Module, Report, Severity, Source, Status};
+use omni_core::util::format_bytes;
+use omni_core::{Action, Lang, Module, Report, Severity, Status};
 
 use omni_sys::system::Disk;
 
-use super::theme::{Palette, accent_colors, semi};
-use super::{App, Confirm, ModuleState, SCAN_MODULES, status_label, tr, widgets};
+use super::theme::{Palette, semi};
+use super::{App, ModuleState, status_label, tr, widgets};
 
 fn with_status(report: &Report, wanted: &[Status]) -> usize {
     report.outcomes.iter().filter(|o| wanted.contains(&o.status)).count()
@@ -53,7 +51,7 @@ fn count(state: &ModuleState, f: impl Fn(&omni_core::Item) -> bool) -> usize {
 }
 
 /// Short figure shown next to a sidebar entry.
-pub fn badge(_app: &App, module: Module, state: &ModuleState) -> Option<String> {
+pub fn badge(module: Module, state: &ModuleState) -> Option<String> {
     let n = match module {
         Module::Updates => count(state, |i| i.actions.contains(&Action::Update)),
         Module::Optimize => count(state, |i| i.preselect && i.on == Some(false)),
@@ -64,7 +62,7 @@ pub fn badge(_app: &App, module: Module, state: &ModuleState) -> Option<String> 
 }
 
 /// One line per module: what the last scan found.
-fn finding(app: &App, module: Module, state: &ModuleState) -> (String, Severity) {
+pub fn finding(app: &App, module: Module, state: &ModuleState) -> (String, Severity) {
     let lang = app.lang;
     match module {
         Module::Updates => {
@@ -129,25 +127,7 @@ fn system_disk<'a>(disks: &'a [Disk], windows: &std::path::Path) -> Option<&'a D
     disks.iter().find(|d| windows.get(..2).is_some_and(|drive| d.name.eq_ignore_ascii_case(drive)))
 }
 
-/// Id and label of what the schedule may clean: the offered categories plus every stored id, so
-/// that one missing from the scan can still be taken out.
-fn schedule_choices(offered: &[Item], stored: &[String], lang: Lang) -> Vec<(String, String)> {
-    let missing = if lang == Lang::De { "zurzeit nicht vorhanden" } else { "currently not present" };
-    let mut out: Vec<(String, String)> = offered
-        .iter()
-        .filter(|i| !NEVER_UNATTENDED.contains(&i.id.as_str()))
-        .map(|i| (i.id.clone(), i.title.get(lang).to_string()))
-        .collect();
-    for id in stored {
-        if !out.iter().any(|(known, _)| known == id) {
-            let label = if offered.is_empty() { id.clone() } else { format!("{id} ({missing})") };
-            out.push((id.clone(), label));
-        }
-    }
-    out
-}
-
-fn metrics_row(app: &App, ui: &mut Ui, p: &Palette) {
+pub fn metrics_row(app: &App, ui: &mut Ui, p: &Palette) {
     let lang = app.lang;
     let Some(now) = app.metrics.last() else { return };
     let cpu: Vec<f32> = app.metrics.iter().map(|m| m.cpu).collect();
@@ -197,100 +177,6 @@ fn metrics_row(app: &App, ui: &mut Ui, p: &Palette) {
     });
 }
 
-/// Everything that is preselected across modules, for the one click "optimise" button.
-fn recommended(app: &App) -> (Vec<String>, Vec<Job>) {
-    let mut lines = Vec::new();
-    let mut jobs = Vec::new();
-    let lang = app.lang;
-    let mut add = |module: Module, action: Action, make: fn(Vec<String>) -> Job| {
-        let Some(state) = app.modules.get(&module) else { return };
-        let picked: Vec<&omni_core::Item> = state
-            .items()
-            .iter()
-            .filter(|i| i.preselect && i.actions.contains(&action))
-            .collect();
-        if picked.is_empty() {
-            return;
-        }
-        for i in &picked {
-            lines.push(format!("{} · {}", super::list::action_label(lang, action), i.title.get(lang)));
-        }
-        jobs.push(make(picked.iter().map(|i| i.id.clone()).collect()));
-    };
-    add(Module::Updates, Action::Update, |ids| Job::Update { ids });
-    add(Module::Cleanup, Action::Clean, |ids| Job::Clean { ids });
-    add(Module::Optimize, Action::Apply, |ids| Job::ApplyTweaks { ids });
-    (lines, jobs)
-}
-
-pub fn overview(app: &mut App, ui: &mut Ui, p: &Palette) {
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        metrics_row(app, ui, p);
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let scanning = app.modules.values().any(|m| m.scanning);
-            let all = format!("{}  {}", icon::MAGNIFYING_GLASS, tr!(app, "Alles prüfen", "Scan everything"));
-            if widgets::primary(ui, p, &all, !scanning).clicked() {
-                for m in SCAN_MODULES {
-                    app.scan(m);
-                }
-            }
-            let (lines, jobs) = recommended(app);
-            let label = format!("{} ({})", tr!(app, "Empfohlenes ausführen", "Run recommended"), lines.len());
-            if widgets::button(ui, &label, !jobs.is_empty() && !scanning && app.running.is_none()).clicked() {
-                app.confirm = Some(Confirm {
-                    title: tr!(app, "System optimieren", "Optimise system").into(),
-                    lines,
-                    jobs,
-                    danger: true,
-                });
-            }
-        });
-        ui.add_space(10.0);
-        let modules = [
-            (Module::Updates, icon::ARROWS_CLOCKWISE, "Updates"),
-            (Module::Cleanup, icon::BROOM, tr!(app, "Bereinigung", "Cleanup")),
-            (Module::Optimize, icon::SLIDERS_HORIZONTAL, tr!(app, "Windows-Einstellungen", "Windows settings")),
-            (Module::Security, icon::SHIELD_CHECK, tr!(app, "Sicherheit", "Security")),
-            (Module::Startup, icon::ROCKET_LAUNCH, tr!(app, "Autostart", "Startup")),
-            (Module::Programs, icon::SQUARES_FOUR, tr!(app, "Programme", "Programs")),
-            (Module::System, icon::DESKTOP_TOWER, "System"),
-        ];
-        for (module, glyph, label) in modules {
-            widgets::card(p).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(glyph).size(20.0).color(p.signal));
-                    ui.allocate_ui_with_layout(egui::vec2(190.0, 22.0), Layout::left_to_right(Align::Center), |ui| {
-                        ui.set_min_width(190.0);
-                        ui.label(RichText::new(label).font(semi(14.0)).color(p.ink));
-                    });
-                    match app.modules.get(&module) {
-                        Some(s) if s.scanning => {
-                            ui.add(egui::Spinner::new().size(14.0).color(p.signal));
-                            widgets::quiet(ui, p, tr!(app, "wird geprüft …", "scanning …"));
-                        }
-                        Some(s) if s.result.is_some() => {
-                            let (text, severity) = finding(app, module, s);
-                            widgets::pill(ui, p, severity, &text);
-                        }
-                        _ => widgets::quiet(ui, p, tr!(app, "noch nicht geprüft", "not scanned yet")),
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(tr!(app, "Öffnen", "Open")).clicked() {
-                            app.page = module;
-                        }
-                    });
-                });
-            });
-        }
-        if let Some(last) = app.history.first() {
-            ui.add_space(8.0);
-            let text = format!("{}: {} · {}", tr!(app, "Zuletzt", "Last run"), last.title.get(app.lang), last.when);
-            widgets::quiet(ui, p, text);
-        }
-    });
-}
-
 fn entry_text(app: &App, e: &omni_sys::history::Entry) -> String {
     let lang = app.lang;
     let mut out = format!("{} · {}{}\n\n", e.when, e.title.get(lang), if e.dry_run { " (Probelauf / dry run)" } else { "" });
@@ -311,7 +197,12 @@ pub fn history(app: &mut App, ui: &mut Ui, p: &Palette) {
         widgets::quiet(ui, p, tr!(app, "Noch keine Vorgänge.", "No operations yet."));
         return;
     }
-    let needle = app.search.trim().to_lowercase();
+    widgets::title(ui, p, tr!(app, "Verlauf", "History"), 21.0);
+    widgets::quiet(ui, p, tr!(app, "Alles, was OmniTune getan hat, mit Ergebnis und Protokoll.", "Everything OmniTune has done, with result and log."));
+    let hint = tr!(app, "Verlauf filtern", "Filter history");
+    ui.add(egui::TextEdit::singleline(&mut app.filter).hint_text(hint).desired_width(260.0));
+    ui.add_space(6.0);
+    let needle = app.filter.trim().to_lowercase();
     let lang = app.lang;
     egui::Panel::left("history-list").default_size(260.0).show(ui, |ui| {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -341,215 +232,6 @@ pub fn history(app: &mut App, ui: &mut Ui, p: &Palette) {
             let mut view = text.as_str();
             ui.add(egui::TextEdit::multiline(&mut view).desired_width(f32::INFINITY));
         });
-    });
-}
-
-fn section(ui: &mut Ui, p: &Palette, title: &str, body: impl FnOnce(&mut Ui)) {
-    widgets::card(p).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        widgets::title(ui, p, title, 15.0);
-        ui.add_space(4.0);
-        body(ui);
-    });
-    ui.add_space(6.0);
-}
-
-fn source_name(s: Source) -> &'static str {
-    match s {
-        Source::Winget => "winget",
-        Source::Chocolatey => "Chocolatey",
-        Source::WindowsUpdate => "Windows Update",
-        Source::Store => "Microsoft Store",
-        Source::Office => "Microsoft 365",
-        Source::Defender => "Defender",
-        Source::Nvidia => "NVIDIA",
-        Source::Vendor => "ASUS / Dell / HP / Lenovo",
-        Source::SelfUpdater => "App-Updater",
-        Source::OmniTune => "OmniTune",
-    }
-}
-
-pub fn settings(app: &mut App, ui: &mut Ui, p: &Palette) {
-    let changed = serde_json::to_string(&app.machine).ok() != serde_json::to_string(&app.saved_machine).ok();
-    if changed {
-        ui.horizontal(|ui| {
-            if widgets::primary(ui, p, tr!(app, "Speichern", "Save"), app.running.is_none()).clicked() {
-                app.save_machine(app.machine.clone());
-            }
-            if ui.button(tr!(app, "Verwerfen", "Discard")).clicked() {
-                app.machine = app.saved_machine.clone();
-            }
-            widgets::quiet(ui, p, tr!(app, "Ungespeicherte Änderungen (Administratorrechte nötig).", "Unsaved changes (needs administrator rights)."));
-        });
-    }
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        let mut user = app.user.clone();
-        let mut machine = app.machine.clone();
-        section(ui, p, tr!(app, "Darstellung", "Appearance"), |ui| {
-            ui.horizontal(|ui| {
-                ui.label(tr!(app, "Design", "Theme"));
-                for (choice, label) in [
-                    (ThemeChoice::System, tr!(app, "System", "System")),
-                    (ThemeChoice::Light, tr!(app, "Hell", "Light")),
-                    (ThemeChoice::Dark, tr!(app, "Dunkel", "Dark")),
-                ] {
-                    ui.selectable_value(&mut user.theme, choice, label);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(tr!(app, "Akzentfarbe", "Accent colour"));
-                for accent in [Accent::Jade, Accent::Blue, Accent::Violet, Accent::Amber, Accent::Rose] {
-                    let color = accent_colors(accent, p.dark).0;
-                    let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
-                    let name = format!("{accent:?}");
-                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, user.accent == accent, &name));
-                    ui.painter().circle_filled(rect.center(), 9.0, color);
-                    if user.accent == accent || r.has_focus() {
-                        ui.painter().circle_stroke(rect.center(), 11.5, egui::Stroke::new(2.0, p.ink));
-                    }
-                    if r.on_hover_text(name.clone()).clicked() {
-                        user.accent = accent;
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(tr!(app, "Sprache", "Language"));
-                ui.selectable_value(&mut user.language, None, tr!(app, "wie Windows", "as Windows"));
-                ui.selectable_value(&mut user.language, Some(Lang::De), "Deutsch");
-                ui.selectable_value(&mut user.language, Some(Lang::En), "English");
-            });
-            ui.horizontal(|ui| {
-                ui.label(tr!(app, "Größe", "Scale"));
-                for scale in [90u16, 100, 115, 130, 150] {
-                    ui.selectable_value(&mut user.scale, scale, format!("{scale} %"));
-                }
-            });
-        });
-        section(ui, p, tr!(app, "Update-Quellen", "Update sources"), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for s in [
-                    Source::Winget, Source::Chocolatey, Source::WindowsUpdate, Source::Store, Source::Office,
-                    Source::Defender, Source::Nvidia, Source::Vendor, Source::SelfUpdater, Source::OmniTune,
-                ] {
-                    let mut on = !machine.disabled_sources.contains(&s);
-                    if ui.checkbox(&mut on, source_name(s)).changed() {
-                        machine.disabled_sources.retain(|x| *x != s);
-                        if !on {
-                            machine.disabled_sources.push(s);
-                        }
-                    }
-                }
-            });
-            ui.checkbox(&mut machine.winget_include_unknown, tr!(app, "winget: auch Programme mit unbekannter Version", "winget: include apps with unknown version"));
-            ui.checkbox(&mut machine.nvidia_studio, tr!(app, "NVIDIA Studio-Treiber statt Game Ready", "NVIDIA Studio driver instead of Game Ready"));
-        });
-        section(ui, p, tr!(app, "Absicherung vor Updates", "Safety before updates"), |ui| {
-            ui.checkbox(&mut machine.restore_point, tr!(app, "Wiederherstellungspunkt vor Updates und Einstellungen", "Restore point before updates and settings"));
-            ui.checkbox(&mut machine.backup_drivers, tr!(app, "Grafiktreiber vorher sichern", "Back up the graphics driver first"));
-            ui.horizontal(|ui| {
-                ui.label(tr!(app, "Kein Update unter Akku", "No updates below battery"));
-                ui.add(egui::DragValue::new(&mut machine.min_battery_percent).range(0..=100).suffix(" %"));
-                ui.label(tr!(app, "oder freiem Speicher unter", "or free space below"));
-                ui.add(egui::DragValue::new(&mut machine.min_free_space_gb).range(0..=1000).suffix(" GB"));
-            });
-        });
-        section(ui, p, tr!(app, "Geplante Wartung", "Scheduled maintenance"), |ui| {
-            let s = &mut machine.schedule;
-            ui.horizontal(|ui| {
-                for (f, label) in [
-                    (Frequency::Off, tr!(app, "Aus", "Off")),
-                    (Frequency::Daily, tr!(app, "Täglich", "Daily")),
-                    (Frequency::Weekly, tr!(app, "Wöchentlich", "Weekly")),
-                    (Frequency::Monthly, tr!(app, "Monatlich", "Monthly")),
-                ] {
-                    ui.selectable_value(&mut s.frequency, f, label);
-                }
-            });
-            if s.frequency != Frequency::Off {
-                ui.horizontal(|ui| {
-                    ui.label(tr!(app, "Uhrzeit", "Time"));
-                    ui.add(egui::TextEdit::singleline(&mut s.time).desired_width(60.0).char_limit(5));
-                    if !valid_time(&s.time) {
-                        widgets::pill(ui, p, Severity::Warn, "HH:MM");
-                    }
-                    if s.frequency == Frequency::Weekly {
-                        let days = if app.lang == Lang::De { ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"] } else { ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] };
-                        for (i, d) in days.iter().enumerate() {
-                            ui.selectable_value(&mut s.weekday, i as u8, *d);
-                        }
-                    }
-                    if s.frequency == Frequency::Monthly {
-                        ui.label(tr!(app, "am Tag", "on day"));
-                        ui.add(egui::DragValue::new(&mut s.day_of_month).range(1..=28));
-                    }
-                });
-                ui.checkbox(&mut s.install_updates, tr!(app, "Updates installieren", "Install updates"));
-                ui.checkbox(&mut s.wake, tr!(app, "PC dafür aufwecken", "Wake the PC for it"));
-                ui.label(tr!(app, "Dabei bereinigen:", "Also clean:"));
-                let scanned = app.modules.get(&Module::Cleanup).and_then(|m| m.result.as_ref());
-                let offered = scanned.map_or(&[][..], |r| &r.items);
-                ui.horizontal_wrapped(|ui| {
-                    for (id, label) in schedule_choices(offered, &s.cleanup, app.lang) {
-                        let mut on = s.cleanup.contains(&id);
-                        if ui.checkbox(&mut on, label).changed() {
-                            s.cleanup.retain(|x| *x != id);
-                            if on {
-                                s.cleanup.push(id);
-                            }
-                        }
-                    }
-                });
-                widgets::quiet(ui, p, tr!(app, "Papierkorb und Windows.old werden nie unbeaufsichtigt gelöscht.", "The recycle bin and Windows.old are never deleted unattended."));
-                if scanned.is_none() && ui.button(tr!(app, "Kategorien laden", "Load categories")).clicked() {
-                    app.scan(Module::Cleanup);
-                }
-            }
-        });
-        section(ui, p, tr!(app, "Verlauf", "History"), |ui| {
-            ui.horizontal(|ui| {
-                ui.label(tr!(app, "Einträge aufbewahren", "Keep entries for"));
-                ui.add(egui::DragValue::new(&mut machine.log_retention_days).range(7..=3650).suffix(tr!(app, " Tage", " days")));
-            });
-        });
-        if !app.machine.excluded.is_empty() {
-            section(ui, p, tr!(app, "Ausgeschlossene Updates", "Excluded updates"), |ui| {
-                for id in &app.machine.excluded {
-                    ui.horizontal(|ui| {
-                        if ui.button(icon::X).on_hover_text(tr!(app, "Wieder anbieten", "Include again")).clicked() {
-                            machine.excluded.retain(|x| x != id);
-                        }
-                        ui.label(id);
-                    });
-                }
-            });
-        }
-        section(ui, p, tr!(app, "Start und Info", "Start and about"), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr!(app, "Startseite", "Start page"));
-                for (m, label) in [
-                    (Module::Overview, tr!(app, "Übersicht", "Overview")),
-                    (Module::Updates, "Updates"),
-                    (Module::Cleanup, tr!(app, "Bereinigung", "Cleanup")),
-                    (Module::Optimize, tr!(app, "Optimierung", "Optimize")),
-                ] {
-                    ui.selectable_value(&mut user.start_page, m, label);
-                }
-            });
-            widgets::quiet(ui, p, format!("{} {} · © Luka Kalinka, ALERION Studios", omni_core::product::NAME, omni_core::product::VERSION));
-            ui.hyperlink_to(tr!(app, "Quelltext und Hilfe auf GitHub", "Source and help on GitHub"), format!("https://github.com/{}", omni_core::product::REPO));
-        });
-
-        if user.theme != app.user.theme
-            || user.accent != app.user.accent
-            || user.language != app.user.language
-            || user.scale != app.user.scale
-            || user.start_page != app.user.start_page
-        {
-            app.user = user;
-            app.save_user();
-        }
-        // Machine settings need administrator rights: change locally, save explicitly.
-        app.machine = machine;
     });
 }
 
@@ -584,16 +266,5 @@ mod tests {
         let find = |p: &str| system_disk(&disks, std::path::Path::new(p)).map(|d| d.name.as_str());
         assert_eq!(find(r"e:\Windows"), Some("E:"));
         assert_eq!(find(r"X:\Windows"), None);
-    }
-
-    #[test]
-    fn stored_schedule_ids_stay_visible() {
-        let item = |id: &str| Item { id: id.into(), title: Text::raw(id.to_uppercase()), ..Item::default() };
-        let ids = |offered: &[Item], stored: &[&str]| -> Vec<String> {
-            let stored: Vec<String> = stored.iter().map(|s| s.to_string()).collect();
-            schedule_choices(offered, &stored, Lang::En).into_iter().map(|c| c.0).collect()
-        };
-        assert_eq!(ids(&[item("a"), item("windows-old"), item("recycle-bin")], &["a", "gone"]), ["a", "gone"]);
-        assert_eq!(ids(&[], &["gone"]), ["gone"]);
     }
 }

@@ -70,6 +70,8 @@ fn sample(app: &mut App, page: Module, theme_choice: ThemeChoice) {
             result: Some(ScanResult { items, notes: Vec::new() }),
             scanning: false,
             generation: 0,
+            stale: None,
+            partial: false,
         };
         app.modules.insert(m, state);
     }
@@ -88,7 +90,7 @@ fn harness(page: Module, choice: ThemeChoice, size: [f32; 2], render: bool) -> H
         // Fonts only become active on the next frame.
         None => {
             theme::fonts(ui.ctx());
-            let mut a = App::new(ui.ctx());
+            let mut a = App::new(ui.ctx(), false);
             sample(&mut a, page, choice);
             app = Some(a);
         }
@@ -114,6 +116,9 @@ fn snapshots() {
             let image = h.render().expect("render");
             image.save(format!("{dir}/{page:?}-{name}.png")).expect("save");
         }
+        // The smallest window, where clipping shows first.
+        let mut h = harness(page, ThemeChoice::Light, [900.0, 560.0], true);
+        h.render().expect("render").save(format!("{dir}/{page:?}-small.png")).expect("save");
     }
 }
 
@@ -145,8 +150,9 @@ fn live_pages() {
             .build_ui(move |ui| match app.as_mut() {
                 None => {
                     theme::fonts(ui.ctx());
-                    let mut a = App::new(ui.ctx());
+                    let mut a = App::new(ui.ctx(), false);
                     a.lang = Lang::De;
+                    a.user.onboarded = true;
                     a.page = page;
                     for (m, r) in &results {
                         let state = a.state(*m);
@@ -168,7 +174,7 @@ fn live_pages() {
 /// An app with sample data and a running job, so that whatever a test asks for only gets queued
 /// and nothing is started on this machine.
 fn busy_app(ctx: &eframe::egui::Context, module: Module) -> App {
-    let mut app = App::new(ctx);
+    let mut app = App::new(ctx, false);
     sample(&mut app, module, ThemeChoice::Dark);
     app.last_report = None;
     app.running = Some(Running {
@@ -289,7 +295,7 @@ fn open_menu_stays_with_its_item() {
         match slot.as_mut() {
             None => {
                 theme::fonts(ui.ctx());
-                let mut a = App::new(ui.ctx());
+                let mut a = App::new(ui.ctx(), false);
                 sample(&mut a, Module::Updates, ThemeChoice::Dark);
                 let items = &mut a.state(Module::Updates).result.as_mut().unwrap().items;
                 for (n, item) in items.iter_mut().enumerate() {
@@ -338,4 +344,87 @@ fn scan_by_another_administrator_keeps_own_startup_entries() {
     assert_eq!(scan_with(foreign), (vec!["machine|new".to_string(), own.to_string()], 0));
     // Same account: what is missing is really gone.
     assert_eq!(scan_with(Vec::new()), (vec!["machine|new".to_string()], 0));
+}
+
+#[test]
+fn cached_rows_cannot_be_acted_on() {
+    let mut app = busy_app(&Default::default(), Module::Cleanup);
+    app.state(Module::Cleanup).stale = Some(1);
+    app.act(Module::Cleanup, Action::Clean, vec!["x".into()]);
+    assert!(app.confirm.is_none() && app.queue.is_empty());
+    assert!(super::start::recommendations(&app).iter().all(|r| r.module != Module::Cleanup));
+    assert_eq!(super::start::health(&app, Module::Cleanup), super::start::Health::Unknown);
+    // The fresh scan unlocks them and ticks what is recommended.
+    app.state(Module::Cleanup).generation = 1;
+    let fresh = ScanResult { items: vec![Item { id: "new".into(), preselect: true, selectable: true, ..Item::default() }], notes: Vec::new() };
+    app.handle(Msg::Scanned { module: Module::Cleanup, generation: 1, result: fresh });
+    let state = app.state(Module::Cleanup);
+    assert!(state.stale.is_none() && state.selected.contains("new"));
+    app.act(Module::Cleanup, Action::Clean, vec!["new".into()]);
+    assert!(app.confirm.is_some());
+}
+
+#[test]
+fn late_sources_add_to_the_early_list() {
+    let mut app = busy_app(&Default::default(), Module::Updates);
+    let scan = |ids: &[&str]| ScanResult {
+        items: ids.iter().map(|id| Item { id: id.to_string(), preselect: true, selectable: true, ..Item::default() }).collect(),
+        notes: Vec::new(),
+    };
+    let state = app.state(Module::Updates);
+    state.result = None;
+    state.generation = 1;
+    state.scanning = true;
+    app.handle(Msg::Early { module: Module::Updates, generation: 1, result: scan(&["a", "b"]) });
+    assert!(app.state(Module::Updates).scanning);
+    app.state(Module::Updates).selected.remove("a");
+    app.handle(Msg::Scanned { module: Module::Updates, generation: 1, result: scan(&["a", "b", "late"]) });
+    let state = app.state(Module::Updates);
+    let mut ticked: Vec<&str> = state.selected.iter().map(String::as_str).collect();
+    ticked.sort_unstable();
+    assert_eq!(ticked, ["b", "late"]);
+    assert!(!state.scanning && !state.partial);
+}
+
+#[test]
+fn search_leads_to_pages_settings_and_rows() {
+    use super::shell::{Target, jump, search};
+    let mut app = busy_app(&Default::default(), Module::Overview);
+    let hits = search(&app, "firefox");
+    assert!(hits.iter().any(|h| matches!(h.3, Target::Item(Module::Updates, _))));
+    assert!(search(&app, "akzent").iter().any(|h| matches!(h.3, Target::Setting(_))));
+    assert!(search(&app, "  ").is_empty());
+    let target = search(&app, "firefox").into_iter().find(|h| matches!(h.3, Target::Item(..))).unwrap().3;
+    jump(&mut app, target);
+    assert_eq!(app.page, Module::Updates);
+    assert!(app.search.is_empty() && app.state(Module::Updates).focused.is_some());
+}
+
+/// The assistant, step by step, as pictures (see `snapshots`).
+#[test]
+fn assistant_lays_out_and_can_be_skipped() {
+    use egui_kittest::kittest::Queryable;
+    let dir = std::env::var("OMNI_SNAPSHOT_DIR").ok();
+    for step in 0..4 {
+        let mut app: Option<App> = None;
+        let builder = Harness::builder().with_size(eframe::egui::vec2(900.0, 560.0)).with_accessibility_check(false);
+        let builder = if dir.is_some() { builder.wgpu() } else { builder };
+        let mut h = builder.build_ui(move |ui| match app.as_mut() {
+            None => {
+                theme::fonts(ui.ctx());
+                let mut a = App::new(ui.ctx(), false);
+                sample(&mut a, Module::Overview, ThemeChoice::Light);
+                a.wizard = Some(super::onboarding::Wizard { step });
+                app = Some(a);
+            }
+            Some(a) => a.draw(ui),
+        });
+        h.run_steps(4);
+        if let Some(dir) = &dir {
+            h.render().expect("render").save(format!("{dir}/onboarding-{step}.png")).expect("save");
+        }
+        h.get_by_label("Überspringen").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Überspringen").is_none());
+    }
 }

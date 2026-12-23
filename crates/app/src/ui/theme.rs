@@ -2,7 +2,7 @@
 //! for state. The only place with colour values.
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Theme};
 use omni_core::Severity;
-use omni_core::settings::{Accent, ThemeChoice};
+use omni_core::settings::{Accent, Density, ThemeChoice, UserSettings};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -137,7 +137,9 @@ pub fn fonts(ctx: &egui::Context) {
     ctx.set_fonts(f);
 }
 
-pub fn apply(ctx: &egui::Context, choice: ThemeChoice, accent: Accent) {
+pub fn apply(ctx: &egui::Context, user: &UserSettings) {
+    let (accent, compact) = (user.accent, user.density == Density::Compact);
+    let choice = user.theme;
     for theme in [Theme::Light, Theme::Dark] {
         let p = palette(theme == Theme::Dark, accent);
         let mut v = if p.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
@@ -179,10 +181,10 @@ pub fn apply(ctx: &egui::Context, choice: ThemeChoice, accent: Accent) {
             s.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
             s.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
             s.text_styles.insert(TextStyle::Heading, semi(20.0));
-            s.spacing.button_padding = egui::vec2(12.0, 6.0);
-            s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-            s.spacing.interact_size.y = 30.0;
-            s.animation_time = 0.08;
+            s.spacing.button_padding = if compact { egui::vec2(10.0, 3.0) } else { egui::vec2(12.0, 6.0) };
+            s.spacing.item_spacing = if compact { egui::vec2(6.0, 4.0) } else { egui::vec2(8.0, 6.0) };
+            s.spacing.interact_size.y = if compact { 26.0 } else { 30.0 };
+            s.animation_time = if user.animations { 0.12 } else { 0.0 };
         });
     }
     ctx.set_theme(match choice {

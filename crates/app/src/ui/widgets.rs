@@ -62,8 +62,10 @@ pub fn switch(ui: &mut Ui, p: &Palette, on: bool, enabled: bool, label: &str) ->
     response
 }
 
-/// Sidebar entry with icon, label and an optional count or activity dot.
-pub fn nav(ui: &mut Ui, p: &Palette, icon: &str, label: &str, selected: bool, badge: Option<String>, busy: bool) -> Response {
+/// Sidebar entry with icon, label and an optional count or activity dot. Collapsed, only the
+/// icon stays and the label becomes its tooltip.
+#[allow(clippy::too_many_arguments)]
+pub fn nav(ui: &mut Ui, p: &Palette, icon: &str, label: &str, selected: bool, badge: Option<String>, busy: bool, collapsed: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
     let fill = if selected {
@@ -76,14 +78,110 @@ pub fn nav(ui: &mut Ui, p: &Palette, icon: &str, label: &str, selected: bool, ba
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(8), fill);
     let fg = if selected { p.signal } else { p.ink2 };
+    if collapsed {
+        painter.text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(19.0), fg);
+        if busy || badge.is_some() {
+            painter.circle_filled(rect.center() + vec2(12.0, -9.0), 3.5, p.signal);
+        }
+        return response.on_hover_text(label);
+    }
     painter.text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(18.0), fg);
     let font = if selected { semi(13.5) } else { FontId::proportional(13.5) };
     painter.text(rect.left_center() + vec2(40.0, 0.0), Align2::LEFT_CENTER, label, font, if selected { p.signal } else { p.ink });
     if busy {
         painter.circle_filled(rect.right_center() - vec2(14.0, 0.0), 4.0, p.signal);
     } else if let Some(b) = badge {
-        painter.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, b, FontId::proportional(11.5), p.quiet);
+        let galley = painter.layout_no_wrap(b, semi(11.0), p.signal);
+        let pill = Rect::from_center_size(rect.right_center() - vec2(14.0 + galley.size().x / 2.0, 0.0), galley.size() + vec2(12.0, 4.0));
+        let back = if selected { p.surface } else { p.signal_soft };
+        painter.rect_filled(pill, CornerRadius::same(9), back);
+        painter.galley(pill.center() - galley.size() / 2.0, galley, p.signal);
     }
+    response
+}
+
+/// Minimise, maximise and close of the own title bar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowButton {
+    Minimise,
+    Maximise,
+    Restore,
+    Close,
+}
+
+pub fn window_button(ui: &mut Ui, p: &Palette, kind: WindowButton, label: &str, height: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(46.0, height), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let hot = response.hovered() || response.has_focus();
+    if hot {
+        let fill = if kind == WindowButton::Close { Color32::from_rgb(0xC4, 0x2B, 0x1C) } else { p.surface2 };
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+    }
+    let color = if hot && kind == WindowButton::Close { Color32::WHITE } else { p.ink2 };
+    let stroke = Stroke::new(1.0, color);
+    let c = rect.center();
+    let painter = ui.painter();
+    match kind {
+        WindowButton::Minimise => {
+            painter.hline(c.x - 5.0..=c.x + 5.0, c.y, stroke);
+        }
+        WindowButton::Maximise => {
+            painter.rect_stroke(Rect::from_center_size(c, vec2(10.0, 10.0)), CornerRadius::same(1), stroke, StrokeKind::Middle);
+        }
+        WindowButton::Restore => {
+            painter.rect_stroke(Rect::from_center_size(c + vec2(-1.0, 1.0), vec2(8.0, 8.0)), CornerRadius::same(1), stroke, StrokeKind::Middle);
+            painter.line_segment([c + vec2(-2.0, -5.0), c + vec2(5.0, -5.0)], stroke);
+            painter.line_segment([c + vec2(5.0, -5.0), c + vec2(5.0, 2.0)], stroke);
+        }
+        WindowButton::Close => {
+            painter.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
+            painter.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], stroke);
+        }
+    }
+    response
+}
+
+/// Ring that fills with `fraction`, with a short text in the middle.
+pub fn ring(ui: &mut Ui, p: &Palette, fraction: f32, color: Color32, text: &str, size: f32) {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    let (c, r, width) = (rect.center(), size / 2.0 - 7.0, 9.0);
+    ui.painter().circle_stroke(c, r, Stroke::new(width, p.surface2));
+    let fraction = fraction.clamp(0.0, 1.0);
+    if fraction > 0.0 {
+        let steps = (fraction * 96.0).ceil().max(2.0) as usize;
+        let points: Vec<_> = (0..=steps)
+            .map(|i| {
+                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * fraction * i as f32 / steps as f32;
+                c + vec2(a.cos(), a.sin()) * r
+            })
+            .collect();
+        ui.painter().add(egui::Shape::line(points, Stroke::new(width, color)));
+    }
+    ui.painter().text(c, Align2::CENTER_CENTER, text, semi(size / 5.0), p.ink);
+}
+
+/// A selectable card with a title and a sentence: goals and other choices in plain words.
+pub fn choice(ui: &mut Ui, p: &Palette, icon: &str, title: &str, note: &str, selected: bool, width: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 76.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, selected, title));
+    let stroke = if selected || response.has_focus() {
+        Stroke::new(2.0, p.signal)
+    } else if response.hovered() {
+        Stroke::new(1.0, p.line_strong)
+    } else {
+        Stroke::new(1.0, p.line)
+    };
+    let fill = if selected { p.signal_soft } else { p.surface };
+    ui.painter().rect(rect, CornerRadius::same(12), fill, stroke, StrokeKind::Inside);
+    ui.painter().text(rect.left_center() + vec2(26.0, 0.0), Align2::CENTER_CENTER, icon, FontId::proportional(24.0), p.signal);
+    let text_width = width - 60.0;
+    let head = ui.painter().layout_no_wrap(title.to_string(), semi(14.0), p.ink);
+    let body = ui.painter().layout(note.to_string(), FontId::proportional(12.0), p.quiet, text_width);
+    let top = rect.center().y - (head.size().y + body.size().y + 3.0) / 2.0;
+    let x = rect.left() + 50.0;
+    ui.painter().galley(pos2(x, top), head.clone(), p.ink);
+    ui.painter().galley(pos2(x, top + head.size().y + 3.0), body, p.quiet);
     response
 }
 

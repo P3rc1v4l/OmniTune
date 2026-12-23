@@ -2,13 +2,16 @@
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
 use omni_core::job::{Job, Maintenance, ScanKind};
+use omni_core::settings::Density;
 use omni_core::util::format_bytes;
 use omni_core::{Action, Item, Lang, Module};
 
 use super::theme::{Palette, semi};
-use super::{App, tr, widgets};
+use super::{App, shell, tr, widgets};
 
-const ROW: f32 = 48.0;
+fn row_height(app: &App) -> f32 {
+    if app.user.density == Density::Compact { 40.0 } else { 50.0 }
+}
 
 pub fn action_label(lang: Lang, a: Action) -> &'static str {
     let de = lang == Lang::De;
@@ -44,6 +47,25 @@ fn matches(item: &Item, lang: Lang, needle: &str) -> bool {
         || item.id.to_lowercase().contains(needle)
 }
 
+/// What this page does for the user, in one sentence.
+fn purpose(app: &App, module: Module) -> &'static str {
+    match module {
+        Module::Updates => tr!(app, "Hält Programme, Windows und Treiber aktuell. Angehakt ist, was wir empfehlen.", "Keeps apps, Windows and drivers current. What we recommend is ticked."),
+        Module::Cleanup => tr!(app, "Gibt Speicherplatz frei. Gelöscht wird nur, was du angehakt hast.", "Frees disk space. Only what you tick is deleted."),
+        Module::Optimize => tr!(app, "Stellt Windows auf Datenschutz, Ruhe und Tempo ein. Alles lässt sich zurücknehmen.", "Sets Windows up for privacy, calm and speed. Everything can be undone."),
+        Module::Startup => tr!(app, "Bestimmt, was mit Windows startet. Weniger Einträge, schnellerer Start.", "Decides what starts with Windows. Fewer entries, faster start."),
+        Module::Programs => tr!(app, "Alle installierten Programme: entfernen, neu installieren, Reste beseitigen.", "All installed apps: remove, reinstall, clear leftovers."),
+        Module::Security => tr!(app, "Prüft den Schutz dieses PCs und startet Virensuche und Reparatur.", "Checks how this PC is protected and runs scans and repairs."),
+        _ => tr!(app, "Zeigt, was deinen PC bremst, und pflegt Laufwerk und Netzwerk.", "Shows what slows your PC down and looks after drive and network."),
+    }
+}
+
+fn header(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
+    widgets::title(ui, p, shell::module_label(app, module), 21.0);
+    widgets::quiet(ui, p, purpose(app, module));
+    ui.add_space(6.0);
+}
+
 enum Row {
     Group(String, usize),
     Item(usize),
@@ -73,6 +95,8 @@ fn rows(items: &[Item], lang: Lang, needle: &str) -> Vec<Row> {
 
 fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
     let busy = app.running.is_some();
+    let stale = app.is_stale(module);
+    let expert = app.user.expert;
     let scanning = app.state(module).scanning;
     ui.horizontal_wrapped(|ui| {
         let scan = format!("{}  {}", icon::ARROWS_CLOCKWISE, tr!(app, "Prüfen", "Scan"));
@@ -87,7 +111,7 @@ fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
                 app.run(Job::Scan { module });
             }
         }
-        if let Some(action) = bulk(module) {
+        if let Some(action) = bulk(module).filter(|_| !stale) {
             let ids = app.ticked(module, action);
             let size: u64 = app
                 .modules
@@ -122,6 +146,9 @@ fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
                 app.state(module).selected.clear();
             }
         }
+        if stale {
+            return;
+        }
         match module {
             Module::Security => {
                 let scans = [
@@ -132,7 +159,7 @@ fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
                     (ScanKind::DismCheck, tr!(app, "Abbild prüfen", "Check image")),
                     (ScanKind::DismRepair, tr!(app, "Abbild reparieren", "Repair image")),
                 ];
-                for (kind, label) in scans {
+                for (kind, label) in scans.into_iter().take(if expert { 6 } else { 2 }) {
                     let mut button = widgets::button(ui, label, !busy);
                     if kind == ScanKind::DismRepair {
                         button = button.on_hover_text(tr!(
@@ -172,7 +199,7 @@ fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
             _ => {}
         }
     });
-    if module == Module::Startup {
+    if module == Module::Startup && !stale && expert {
         ui.horizontal(|ui| {
             let name = tr!(app, "Name", "Name");
             let path = tr!(app, "Pfad zur .exe oder .lnk", "Path to .exe or .lnk");
@@ -189,7 +216,8 @@ fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
 
 fn row(app: &mut App, ui: &mut Ui, p: &Palette, module: Module, index: usize) {
     let lang = app.lang;
-    let busy = app.running.is_some();
+    let busy = app.running.is_some() || app.is_stale(module);
+    let height = row_height(app);
     let Some(state) = app.modules.get(&module) else { return };
     let Some(item) = state.items().get(index).cloned() else { return };
     let ticked = state.selected.contains(&item.id);
@@ -198,7 +226,7 @@ fn row(app: &mut App, ui: &mut Ui, p: &Palette, module: Module, index: usize) {
     // Everything in the row is tied to the item, not to its position: an open menu or a held click
     // must not move on to another item when the list changes.
     let id = ui.make_persistent_id(("row", module, &item.id));
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, item.title.get(lang)));
     let fill = if focused {
@@ -285,13 +313,42 @@ fn row(app: &mut App, ui: &mut Ui, p: &Palette, module: Module, index: usize) {
 }
 
 pub fn page(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
-    if app.state(module).result.is_none() {
+    let state = app.state(module);
+    // Also when the result is only the one remembered from an earlier start.
+    if state.result.is_none() || (state.stale.is_some() && state.generation == 0) {
         app.scan(module);
     }
+    header(app, ui, p, module);
     toolbar(app, ui, p, module);
     ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let hint = format!("{}  {}", icon::FUNNEL_SIMPLE, tr!(app, "Diese Liste filtern", "Filter this list"));
+        ui.add(egui::TextEdit::singleline(&mut app.filter).hint_text(hint).desired_width(260.0));
+        if !app.filter.is_empty() && ui.button(icon::X).on_hover_text(tr!(app, "Filter leeren", "Clear filter")).clicked() {
+            app.filter.clear();
+        }
+        let state = app.modules.get(&module);
+        let scanning = state.is_some_and(|s| s.scanning);
+        let stale = state.and_then(|s| s.stale);
+        if scanning {
+            ui.add(egui::Spinner::new().size(12.0).color(p.signal));
+        }
+        if let Some(at) = stale {
+            let text = format!(
+                "{} {}. {}",
+                tr!(app, "Stand", "As of"),
+                app.age(at),
+                tr!(app, "Wird neu geprüft, bis dahin nur Ansicht.", "Checking again, view only until then.")
+            );
+            widgets::quiet(ui, p, text);
+        } else if scanning {
+            widgets::quiet(ui, p, tr!(app, "Wird neu geprüft …", "Rescanning …"));
+        }
+    });
+    ui.add_space(4.0);
     let lang = app.lang;
-    let needle = app.search.trim().to_lowercase();
+    let height = row_height(app);
+    let needle = app.filter.trim().to_lowercase();
     let state = app.state(module);
     let Some(result) = &state.result else {
         ui.add_space(40.0);
@@ -305,13 +362,6 @@ pub fn page(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
         widgets::pill(ui, p, *severity, note.get(lang));
     }
     let rows = rows(&result.items, lang, &needle);
-    let scanning = state.scanning;
-    if scanning {
-        ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(12.0).color(p.signal));
-            widgets::quiet(ui, p, tr!(app, "Wird neu geprüft …", "Rescanning …"));
-        });
-    }
     if rows.is_empty() {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
@@ -325,11 +375,11 @@ pub fn page(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
         return;
     }
     ui.spacing_mut().item_spacing.y = 0.0;
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, ROW, rows.len(), |ui, range| {
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, rows.len(), |ui, range| {
         for r in &rows[range] {
             match r {
                 Row::Group(name, count) => {
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
                     ui.painter().text(
                         rect.left_bottom() + vec2(4.0, -8.0),
                         egui::Align2::LEFT_BOTTOM,
@@ -353,7 +403,7 @@ pub fn detail_panel(app: &mut App, ui: &mut Ui, p: &Palette) {
         return;
     };
     let lang = app.lang;
-    let busy = app.running.is_some();
+    let busy = app.running.is_some() || app.is_stale(module);
     let mut chosen = None;
     let mut close = false;
     egui::Panel::right("detail")
