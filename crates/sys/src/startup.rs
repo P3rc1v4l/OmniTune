@@ -205,7 +205,9 @@ fn entry(
     let judged = common::normalize(hosted.as_deref().unwrap_or(&image));
     let publisher = judged.as_deref().map(sign::publisher).unwrap_or_default();
     let signed_by = judged.as_deref().and_then(sign::signer).map(|s| s.0);
-    let exists = common::normalize(&image).is_some_and(|p| p.exists());
+    // Without a path (COM handler, program found through PATH) nothing can be called missing.
+    let exists =
+        !image.contains(['\\', '/']) || common::normalize(&image).is_some_and(|p| p.exists());
     let guard = rules::protection(&name, &publisher, &image, &command, privileged, &windows_file);
     Entry {
         id,
@@ -226,6 +228,11 @@ fn entry(
 /// Program of a Run command. Bare names are looked up in System32 only.
 fn image_of(command: &str) -> String {
     let (exe, _) = common::split_command(command);
+    system_program(exe)
+}
+
+/// A bare program name that exists in System32 gets its full path.
+fn system_program(exe: String) -> String {
     if !exe.is_empty() && !exe.contains(['\\', '/']) {
         let name = if exe.contains('.') { exe.clone() } else { format!("{exe}.exe") };
         let found = paths::system32().join(name);
@@ -321,7 +328,7 @@ fn entries(places: &Places) -> (Vec<Entry>, bool) {
                         task.name,
                         String::new(),
                         task.command,
-                        task.image,
+                        system_program(task.image),
                         scope,
                         Some(task.enabled),
                         task.privileged,
@@ -473,11 +480,15 @@ fn find(places: &Places, id: &str) -> Option<Entry> {
     entries(places).0.into_iter().find(|e| e.id == id)
 }
 
-fn write_state(places: &Places, source: &Source, value: &str, enabled: bool) -> Result<(), String> {
-    let (root, _, path) = places.approved(source).ok_or("no state")?;
-    let key = root.create(path).map_err(|e| e.message())?;
+fn no_source() -> Text {
+    t!("Ort des Eintrags unbekannt", "Unknown location of the entry")
+}
+
+fn write_state(places: &Places, source: &Source, value: &str, enabled: bool) -> Result<(), Text> {
+    let (root, _, path) = places.approved(source).ok_or_else(no_source)?;
+    let key = root.create(path).map_err(|e| Text::raw(e.message()))?;
     key.set_bytes(value, Type::Bytes, &rules::approved_value(enabled, filetime_now()))
-        .map_err(|e| e.message())
+        .map_err(|e| Text::raw(e.message()))
 }
 
 fn toggle(ctx: &Ctx, places: &Places, id: &str, enabled: bool) -> Report {
@@ -503,15 +514,15 @@ fn toggle(ctx: &Ctx, places: &Places, id: &str, enabled: bool) -> Report {
         return one(title, Status::Planned, done);
     }
     let result = match &e.kind {
-        Kind::Task(path) => tasks::set_enabled(path, enabled).map_err(|e| e.message()),
+        Kind::Task(path) => tasks::set_enabled(path, enabled).map_err(|e| Text::raw(e.message())),
         Kind::Value(i) | Kind::File(i, _) => match places.sources.get(*i) {
             Some(source) => write_state(places, source, &e.value, enabled),
-            None => Err("source".into()),
+            None => Err(no_source()),
         },
     };
     match result {
         Ok(()) => one(title, Status::Done, done),
-        Err(m) => one(title, Status::Failed, Text::raw(m)),
+        Err(m) => one(title, Status::Failed, m),
     }
 }
 
@@ -520,21 +531,21 @@ pub fn set_enabled(ctx: &Ctx, id: &str, enabled: bool) -> Report {
 }
 
 /// Removes an entry after a backup into `backups`. Returns the backup file.
-fn delete(places: &Places, e: &Entry, backups: &Path) -> Result<PathBuf, String> {
-    let io = |e: std::io::Error| e.to_string();
-    let reg = |e: windows::core::Error| e.message();
+fn delete(places: &Places, e: &Entry, backups: &Path) -> Result<PathBuf, Text> {
+    let io = |e: std::io::Error| common::text_of(&e);
+    let reg = |e: windows::core::Error| Text::raw(e.message());
     fs::create_dir_all(backups).map_err(io)?;
     let label = format!("{}-{}", common::stamp(), common::file_label(&e.name));
     let (source, backup) = match &e.kind {
         Kind::Task(path) => {
             let file = backups.join(format!("{label}.xml"));
-            tasks::delete(path, &file)?;
+            tasks::delete(path, &file).map_err(Text::raw)?;
             return Ok(file);
         }
         Kind::Value(i) => {
-            let source = places.sources.get(*i).ok_or("source")?;
+            let source = places.sources.get(*i).ok_or_else(no_source)?;
             let Place::Key { root, native, path } = &source.place else {
-                return Err("source".into());
+                return Err(no_source());
             };
             let backup = common::export_reg(&format!(r"{native}\{path}"), backups).map_err(io)?;
             root.options()
@@ -547,10 +558,10 @@ fn delete(places: &Places, e: &Entry, backups: &Path) -> Result<PathBuf, String>
             (source, backup)
         }
         Kind::File(i, file) => {
-            let source = places.sources.get(*i).ok_or("source")?;
-            let Place::Folder(folder) = &source.place else { return Err("source".into()) };
+            let source = places.sources.get(*i).ok_or_else(no_source)?;
+            let Place::Folder(folder) = &source.place else { return Err(no_source()) };
             if !under(file, folder, true) || common::reparse_in_chain(file) {
-                return Err("protected".into());
+                return Err(t!("Geschützter Ort", "Protected location"));
             }
             let extension =
                 file.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
@@ -585,13 +596,14 @@ fn discard(
     if ctx.dry_run {
         return one(title, Status::Planned, t!("würde entfernt", "would be removed"));
     }
-    let result = backups().map_err(|e| e.to_string()).and_then(|dir| delete(places, &e, &dir));
+    let result =
+        backups().map_err(|e| common::text_of(&e)).and_then(|dir| delete(places, &e, &dir));
     match result {
         Ok(file) => {
             let file = file.display();
             one(title, Status::Done, t!("entfernt, Sicherung: {file}", "removed, backup: {file}"))
         }
-        Err(m) => one(title, Status::Failed, Text::raw(m)),
+        Err(m) => one(title, Status::Failed, m),
     }
 }
 
@@ -660,7 +672,7 @@ fn insert(ctx: &Ctx, places: &Places, name: &str, path: &str) -> Report {
     let written = root
         .create(run)
         .and_then(|k| k.set_string(name, &command))
-        .map_err(|e| e.message())
+        .map_err(|e| Text::raw(e.message()))
         .and_then(|()| {
             // A leftover "disabled" state of an old entry with this name must not apply.
             let stale = places
@@ -670,7 +682,7 @@ fn insert(ctx: &Ctx, places: &Places, name: &str, path: &str) -> Report {
         });
     match written {
         Ok(()) => one(title, Status::Done, t!("hinzugefügt", "added")),
-        Err(m) => one(title, Status::Failed, Text::raw(m)),
+        Err(m) => one(title, Status::Failed, m),
     }
 }
 
@@ -729,6 +741,12 @@ mod tests {
             .get_value(value)
             .ok()
             .map(|v| v.to_vec())
+    }
+
+    #[test]
+    fn bare_program_names() {
+        assert!(image_of("cmd /c x").to_lowercase().ends_with(r"system32\cmd.exe"));
+        assert_eq!(system_program("no-such-tool.exe".into()), "no-such-tool.exe");
     }
 
     #[test]

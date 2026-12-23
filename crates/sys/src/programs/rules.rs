@@ -206,6 +206,12 @@ mod tests {
                 "{n}"
             );
         }
+        for (n, p) in [
+            ("NVIDIA Control Panel", "NVIDIA Corp."),
+            ("Realtek Audio Control", "Realtek Semiconductor Corp"),
+        ] {
+            assert_eq!(name_protection(n, p), Some(Reason::Driver), "{n}");
+        }
         for n in ["NVIDIA App", "Discord", "7-Zip 24.08 (x64)", "Mozilla Firefox"] {
             assert_eq!(name_protection(n, "NVIDIA Corporation"), None, "{n}");
         }

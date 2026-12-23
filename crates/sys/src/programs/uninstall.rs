@@ -177,7 +177,7 @@ fn wait_gone(app: &App, limit: Duration) -> bool {
     }
 }
 
-fn run_step(app: &App, step: &Step, as_user: bool) -> Result<Exit, String> {
+fn run_step(app: &App, step: &Step, as_user: bool) -> Result<Exit, Text> {
     let run = |exe: &Path, args: &str| {
         let result = if as_user {
             common::run_as_shell_user(exe, args, TIMEOUT)
@@ -185,11 +185,12 @@ fn run_step(app: &App, step: &Step, as_user: bool) -> Result<Exit, String> {
             let list = common::split_args(args);
             common::run_direct(exe, &list.iter().map(String::as_str).collect::<Vec<_>>(), TIMEOUT)
         };
-        result.map_err(|e| e.to_string())
+        result.map_err(|e| common::text_of(&e))
     };
     match step {
         Step::Winget(id) => {
-            let exe = apps::winget_path().ok_or("winget not found")?;
+            let exe = apps::winget_path()
+                .ok_or_else(|| t!("winget ist nicht verfügbar", "winget is not available"))?;
             let scope = if app.user_scope() { "user" } else { "machine" };
             run(
                 &exe,
@@ -207,7 +208,7 @@ fn run_step(app: &App, step: &Step, as_user: bool) -> Result<Exit, String> {
             let removed = apps::package_manager()
                 .and_then(|m| m.RemovePackageAsync(&windows::core::HSTRING::from(full.as_str())))
                 .and_then(|op| op.get())
-                .map_err(|e| e.message())?;
+                .map_err(|e| Text::raw(e.message()))?;
             let code = removed.ExtendedErrorCode().map_or(0, |c| c.0);
             Ok(Exit { code, timed_out: false })
         }
@@ -273,8 +274,11 @@ pub(crate) fn uninstall_app(
         let exit = match run_step(app, step, plan.as_user) {
             Ok(e) => e,
             Err(e) => {
-                ctx.log(Level::Warn, Text::raw(format!("{name}: {e}")));
-                last = Text::raw(e);
+                ctx.log(
+                    Level::Warn,
+                    Text::new(format!("{name}: {}", e.de), format!("{name}: {}", e.en)),
+                );
+                last = e;
                 continue;
             }
         };
@@ -284,7 +288,10 @@ pub(crate) fn uninstall_app(
         let info = exit_info(exit.code);
         reboot |= info.reboot;
         let code = exit.code;
-        if wait_gone(app, wait) {
+        // Silent and winget runs may hand over to a copy of themselves and return at once;
+        // starting the wizard next to it must be the last resort.
+        let detaching = matches!(step, Step::Winget(_) | Step::Command { silent: true, .. });
+        if wait_gone(app, if info.ok && detaching { wait * 6 } else { wait }) {
             let status = if reboot { Status::DoneRebootRequired } else { Status::Done };
             let message =
                 Text::new(format!("entfernt ({})", label.de), format!("removed ({})", label.en));

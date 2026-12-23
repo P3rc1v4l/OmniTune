@@ -8,7 +8,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use omni_core::Cancel;
+use omni_core::{Cancel, Text, t};
 use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, RPC_E_CHANGED_MODE};
 use windows::Win32::Security::Authorization::{
@@ -337,6 +337,27 @@ pub(crate) fn item_id(prefix: &str, key: &str) -> String {
     if omni_core::util::valid_item_id(&id) { id } else { format!("{prefix}|#{}", hash(key)) }
 }
 
+#[derive(Debug)]
+struct Localized(Text);
+impl std::fmt::Display for Localized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.en)
+    }
+}
+impl std::error::Error for Localized {}
+
+/// An own error message in both languages, carried inside `io::Error`.
+pub(crate) fn fail(text: Text) -> io::Error {
+    io::Error::other(Localized(text))
+}
+
+/// Own messages translated, system messages as they are.
+pub(crate) fn text_of(e: &io::Error) -> Text {
+    e.get_ref()
+        .and_then(|i| i.downcast_ref::<Localized>())
+        .map_or_else(|| Text::raw(e.to_string()), |l| l.0.clone())
+}
+
 pub(crate) struct Exit {
     pub code: i32,
     pub timed_out: bool,
@@ -354,7 +375,10 @@ pub(crate) fn run_as_shell_user(exe: &Path, args: &str, timeout: Duration) -> io
         let mut pid = 0u32;
         GetWindowThreadProcessId(shell, Some(&mut pid));
         if shell.is_invalid() || pid == 0 {
-            return Err(io::Error::other("no interactive desktop shell"));
+            return Err(fail(t!(
+                "Kein angemeldeter Desktop gefunden",
+                "No interactive desktop found"
+            )));
         }
         let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?);
         let mut token = HANDLE::default();
@@ -478,7 +502,11 @@ pub(crate) fn export_reg(key: &str, dir: &Path) -> io::Result<PathBuf> {
     if out.ok() && file.is_file() {
         Ok(file)
     } else {
-        Err(io::Error::other(format!("reg export: {}", out.last_line())))
+        let line = out.last_line();
+        Err(fail(t!(
+            "Sicherung der Registrierung fehlgeschlagen: {line}",
+            "Registry backup failed: {line}"
+        )))
     }
 }
 

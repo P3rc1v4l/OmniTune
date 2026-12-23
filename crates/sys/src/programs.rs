@@ -31,6 +31,8 @@ fn installed(ctx: &Ctx, notes: &mut Vec<(Severity, Text)>) -> Vec<App> {
             ));
         }
     }
+    // Deduplicate first: 32/64 bit twins would make the winget name ambiguous.
+    let mut list = apps::without_duplicates(list);
     if !ctx.cancelled() {
         ctx.progress(0.7, t!("winget wird abgefragt", "Asking winget"));
         match apps::winget_rows(&ctx.cancel) {
@@ -91,7 +93,7 @@ fn app_item(a: &App) -> Item {
 
 pub fn scan(ctx: &Ctx) -> ScanResult {
     let mut result = ScanResult::default();
-    let mut list = apps::without_duplicates(installed(ctx, &mut result.notes));
+    let mut list = installed(ctx, &mut result.notes);
     list.sort_by_key(|a| a.name.to_lowercase());
     let total: u64 = list.iter().map(|a| a.size).sum();
     let count = list.len();
@@ -227,11 +229,21 @@ pub fn reinstall(ctx: &Ctx, id: &str) -> Report {
     ctx.progress(None, t!("{name} wird installiert", "Installing {name}"));
     let timeout = Duration::from_secs(60 * 60);
     // Per user packages are installed with the user's own rights.
-    let exit = if t.user && elevated {
-        common::run_as_shell_user(&winget, &args.join(" "), timeout)
-    } else {
-        common::run_direct(&winget, &args, timeout)
+    let start = |args: &[&str]| {
+        if t.user && elevated {
+            common::run_as_shell_user(&winget, &args.join(" "), timeout)
+        } else {
+            common::run_direct(&winget, args, timeout)
+        }
     };
+    let mut exit = start(&args);
+    // 0x8A150010: no applicable installer. Some manifests declare no scope at all.
+    if exit.as_ref().is_ok_and(|e| e.code == -1_978_335_216)
+        && let Some(i) = args.iter().position(|a| *a == "--scope")
+    {
+        args.drain(i..i + 2);
+        exit = start(&args);
+    }
     match exit {
         Ok(e) if e.timed_out => {
             report.push(title, Status::Failed, t!("Zeitüberschreitung", "Timed out"))
@@ -249,7 +261,7 @@ pub fn reinstall(ctx: &Ctx, id: &str) -> Report {
             let code = format!("0x{:08X}", e.code);
             report.push(title, Status::Failed, t!("winget-Fehler {code}", "winget error {code}"));
         }
-        Err(e) => report.push(title, Status::Failed, Text::raw(e.to_string())),
+        Err(e) => report.push(title, Status::Failed, common::text_of(&e)),
     }
     report
 }

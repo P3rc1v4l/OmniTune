@@ -196,23 +196,28 @@ fn read_package(p: &Package) -> Option<App> {
             .filter(|s| !s.is_empty() && !s.starts_with("ms-resource:"))
             .unwrap_or_default()
     };
+    let entries = p.GetAppListEntries().ok();
     let protected = if p.IsFramework().unwrap_or(false) {
         Some(Reason::Framework)
     } else if p.SignatureKind().is_ok_and(|k| k == PackageSignatureKind::System)
         || rules::system_package(&raw)
         // Packages without a Start menu entry are background parts of Windows or other apps.
-        || p.GetAppListEntries().and_then(|l| l.Size()).is_ok_and(|n| n == 0)
+        || entries.as_ref().and_then(|l| l.Size().ok()) == Some(0)
     {
         Some(Reason::Windows)
     } else {
         None
     };
     let publisher = text(p.PublisherDisplayName());
-    let display = text(p.DisplayName());
-    let name = if display.is_empty() { raw } else { display };
-    let protected = protected.or_else(|| {
-        rules::name_protection(&name, &publisher).filter(|r| *r == Reason::SelfProtect)
-    });
+    // The Start menu name is what people recognise; the package name is the fallback.
+    let start = text(
+        entries
+            .and_then(|l| l.GetAt(0).ok())
+            .map_or_else(|| Ok(HSTRING::new()), |e| e.DisplayInfo().and_then(|i| i.DisplayName())),
+    );
+    let name = [start, text(p.DisplayName())].into_iter().find(|n| !n.is_empty()).unwrap_or(raw);
+    // The name rules apply to packages too (vendor control panels and audio consoles).
+    let protected = protected.or_else(|| rules::name_protection(&name, &publisher));
     Some(App {
         id: common::item_id("appx", &family),
         origin: Origin::Store { full },

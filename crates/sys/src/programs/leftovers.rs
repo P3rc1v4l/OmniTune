@@ -570,7 +570,10 @@ pub(crate) fn recycle(path: &Path) -> io::Result<()> {
     if code == 0 && !aborted && !path.exists() {
         Ok(())
     } else {
-        Err(io::Error::other(format!("recycle bin refused (code {code})")))
+        Err(common::fail(t!(
+            "Der Papierkorb hat das nicht angenommen (Fehler {code})",
+            "The recycle bin refused (error {code})"
+        )))
     }
 }
 
@@ -597,7 +600,7 @@ pub(crate) struct Remover<'a> {
 }
 
 fn remove_one(l: &Leftover, places: &Places, remover: &Remover) -> io::Result<Text> {
-    let refused = || io::Error::other("protected");
+    let refused = || common::fail(t!("Geschützter Ort", "Protected location"));
     match &l.what {
         What::Folder(p) => {
             if protected_folder(p) || redirected(p) {
@@ -671,7 +674,7 @@ pub(crate) fn remove(
                         o.bytes_freed = l.size.unwrap_or(0);
                     }
                 }
-                Err(e) => report.push(title, Status::Failed, Text::raw(e.to_string())),
+                Err(e) => report.push(title, Status::Failed, common::text_of(&e)),
             }
         }
     }
