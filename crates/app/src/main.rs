@@ -68,6 +68,13 @@ fn migrate() -> std::io::Result<()> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dry_run = args.iter().any(|a| a == "--dry-run");
+    // Elevated unattended modes: clean the inherited environment before anything else runs.
+    if matches!(args.first().map(String::as_str), Some("--worker" | "--scheduled" | "--migrate" | "--apply-schedule" | "--remove-schedule"))
+        && omni_sys::store::is_elevated()
+        && omni_sys::elevated::harden_process().is_err()
+    {
+        std::process::exit(4);
+    }
     let code = match args.first().map(String::as_str) {
         Some("--worker") => args.get(1).map_or(2, |name| worker::run(name)),
         Some("--scheduled") => scheduled::run(dry_run),

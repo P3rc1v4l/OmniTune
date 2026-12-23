@@ -1,6 +1,7 @@
 //! Everything that touches Windows.
 pub mod cleanup;
 pub mod dispatch;
+pub mod elevated;
 pub mod history;
 pub mod migrate;
 pub mod optimize;
