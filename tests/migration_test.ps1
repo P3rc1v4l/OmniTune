@@ -16,7 +16,7 @@ function Check { param([bool]$Ok, [string]$Name) if ($Ok) { Write-Host "ok   $Na
 # ---- 1.7.0 as users have it
 $old = Join-Path $env:RUNNER_TEMP 'old'
 New-Item -ItemType Directory -Path $old -Force | Out-Null
-Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/P3rc1v4l/UpdateCenter/releases/download/v1.7.0/UpdateCenter-v1.7.0.zip' -OutFile "$old\o.zip"
+Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/P3rc1v4l/OmniTune/releases/download/v1.7.0/UpdateCenter-v1.7.0.zip' -OutFile "$old\o.zip"
 Expand-Archive "$old\o.zip" -DestinationPath "$old\x" -Force
 & $ps -NoProfile -ExecutionPolicy Bypass -File "$old\x\Install.ps1" -Quiet -NoLaunch
 Check (Test-Path "$pf\Update Center\VERSION") '1.7.0 installed'

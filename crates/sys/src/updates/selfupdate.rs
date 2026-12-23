@@ -48,6 +48,8 @@ fn semver(tag: &str) -> Option<&str> {
     (parts.len() == 3 && parts.iter().all(numeric)).then_some(version)
 }
 
+const LEGACY_REPO: &str = "P3rc1v4l/UpdateCenter";
+
 /// `Ok(None)`: up to date.
 fn offer(release: &Release, current: &str) -> Result<Option<Offer>, Text> {
     let tag = &release.tag_name;
@@ -57,17 +59,22 @@ fn offer(release: &Release, current: &str) -> Result<Option<Offer>, Text> {
     if !compare_versions(version, current).is_gt() {
         return Ok(None);
     }
-    let base = format!("https://github.com/{}/releases/download/", product::REPO);
+    // Releases published before the repository was renamed may still carry the old address.
+    let bases = [product::REPO, LEGACY_REPO]
+        .map(|repo| format!("https://github.com/{repo}/releases/download/"));
     let url = |name: &str| {
         release
             .assets
             .iter()
-            .find(|a| a.name == name && a.browser_download_url.starts_with(&base))
+            .find(|a| a.name == name && bases.iter().any(|b| a.browser_download_url.starts_with(b)))
             .map(|a| a.browser_download_url.clone())
     };
-    let zip = format!("UpdateCenter-v{version}.zip");
-    match (url(&zip), url(&format!("{zip}.sha256"))) {
-        (Some(zip), Some(sha)) => {
+    let package = ["OmniTune", "UpdateCenter"].iter().find_map(|name| {
+        let zip = format!("{name}-v{version}.zip");
+        url(&zip).zip(url(&format!("{zip}.sha256")))
+    });
+    match package {
+        Some((zip, sha)) => {
             Ok(Some(Offer { version: version.to_string(), zip, sha }))
         }
         _ => Err(t!(
@@ -316,13 +323,13 @@ mod tests {
         Release {
             tag_name: tag.into(),
             assets: vec![
-                asset(format!("UpdateCenter-v{version}.zip")),
-                asset(format!("UpdateCenter-v{version}.zip.sha256")),
+                asset(format!("OmniTune-v{version}.zip")),
+                asset(format!("OmniTune-v{version}.zip.sha256")),
             ],
         }
     }
 
-    const BASE: &str = "https://github.com/P3rc1v4l/UpdateCenter/releases/download";
+    const BASE: &str = "https://github.com/P3rc1v4l/OmniTune/releases/download";
 
     #[test]
     fn offers_only_newer_complete_releases_from_github() {

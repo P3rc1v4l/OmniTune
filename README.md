@@ -1,6 +1,6 @@
 # OmniTune
 
-> Den eigenen Windows-PC aktuell, sauber und richtig eingestellt halten. · v2.0.1
+> Den eigenen Windows-PC aktuell, sauber und richtig eingestellt halten. · v2.0.2
 
 OmniTune (bis v1.7 „Update Center“) ist ein Werkzeug für Windows 10 und 11: Updates, Bereinigung,
 Windows-Einstellungen, Autostart, Programme und Sicherheit in einem Programm. Geschrieben in Rust,
@@ -10,9 +10,9 @@ ein einziges Programm, keine PowerShell-Oberfläche, kein Hintergrundprozess.
 
 | Weg | So geht's |
 |---|---|
-| **Setup** | Auf der [Release-Seite](https://github.com/P3rc1v4l/UpdateCenter/releases/latest) `OmniTune-Setup-vX.Y.Z.exe` laden, starten, Administrator-Abfrage bestätigen |
-| **Ein Befehl** | `irm https://raw.githubusercontent.com/P3rc1v4l/UpdateCenter/main/get.ps1 \| iex` (sicherster Weg) |
-| **ZIP** | `UpdateCenter-vX.Y.Z.zip` entpacken, `Install.cmd` starten |
+| **Setup** | Auf der [Release-Seite](https://github.com/P3rc1v4l/OmniTune/releases/latest) `OmniTune-Setup-vX.Y.Z.exe` laden, starten, Administrator-Abfrage bestätigen |
+| **Ein Befehl** | `irm https://raw.githubusercontent.com/P3rc1v4l/OmniTune/main/get.ps1 \| iex` (sicherster Weg) |
+| **ZIP** | `OmniTune-vX.Y.Z.zip` entpacken, `Install.cmd` starten |
 
 Eine installierte 1.x-Version aktualisiert sich selbst auf OmniTune und übernimmt Einstellungen,
 Ausschlüsse, Zeitplan und Verlauf. Ohne Signaturzertifikat meldet Windows SmartScreen beim ersten

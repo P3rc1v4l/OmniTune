@@ -12,7 +12,7 @@ Stand und Abnahmekriterien. Diese Datei wird während der Arbeit fortgeschrieben
 | Gestaltung | Aufbau wie Arke/Argus (Seitenleiste, Suche oben, Kennzahlen, dichte Listen, Detailspalte, Statusleiste), Farben Newcas | Nur Anordnung übernommen, kein Code oder Grafiken (AGPL) |
 | Rechte | Oberfläche ohne Admin. Arbeiter-Prozess mit Admin nur bei Bedarf (eine UAC-Abfrage je Sitzung) | Der Arbeiter nimmt nur bekannte Operationen mit geprüften Parametern an, nie Befehle oder Pfade |
 | Geplante Wartung | Aufgabe `\OmniTune\Wartung` startet `OmniTune.exe --scheduled` | Einstellungen dafür liegen nur admin-schreibbar in `ProgramData` |
-| Repo/Assets | bleiben `P3rc1v4l/UpdateCenter`, `UpdateCenter-v*.zip`, `ALERION-Update-v*.zip` | installierte 1.x-Versionen aktualisieren sich daran |
+| Repo/Assets | seit 2.0.2 `P3rc1v4l/OmniTune`, `OmniTune-v*.zip`; `UpdateCenter-v*.zip` und `ALERION-Update-v*.zip` zusätzlich | ältere Versionen aktualisieren sich daran |
 
 ## Aufbau
 

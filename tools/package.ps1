@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds the release files from target\release\OmniTune.exe: ZIP (+ the 1.x asset name), SHA-256
+    Builds the release files from target\release\OmniTune.exe: ZIP (+ the two 1.x asset names), SHA-256
     files and the Setup.exe. Package layout is what Install.ps1 and the 1.x self update expect.
 #>
 [CmdletBinding()]
@@ -34,7 +34,7 @@ Copy-Item -LiteralPath (Join-Path $root 'packaging\legacy\UpdateEngine.ps1') -De
 
 # Entries with '/' separators (zip standard); PowerShell 5.1's Compress-Archive writes '\'.
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-$zip = Join-Path $OutDir "UpdateCenter-v$version.zip"
+$zip = Join-Path $OutDir "OmniTune-v$version.zip"
 $prefix = (Resolve-Path $stage).ProviderPath.TrimEnd('\') + '\'
 $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
 try {
@@ -43,9 +43,10 @@ try {
         [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $entry, [IO.Compression.CompressionLevel]::Optimal)
     }
 } finally { $archive.Dispose() }
-# Same package under the "ALERION Update" 1.x asset name.
-Copy-Item -LiteralPath $zip -Destination (Join-Path $OutDir "ALERION-Update-v$version.zip")
-foreach ($name in "UpdateCenter-v$version.zip", "ALERION-Update-v$version.zip") {
+# Same package under the asset names installed 1.x versions and OmniTune up to 2.0.1 look for.
+$legacy = "UpdateCenter-v$version.zip", "ALERION-Update-v$version.zip"
+foreach ($name in $legacy) { Copy-Item -LiteralPath $zip -Destination (Join-Path $OutDir $name) }
+foreach ($name in @("OmniTune-v$version.zip") + $legacy) {
     $hash = (Get-FileHash -LiteralPath (Join-Path $OutDir $name) -Algorithm SHA256).Hash.ToLower()
     "$hash  $name" | Out-File -LiteralPath (Join-Path $OutDir "$name.sha256") -Encoding ascii
 }

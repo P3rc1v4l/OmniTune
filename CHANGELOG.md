@@ -2,6 +2,11 @@
 
 Alle relevanten Änderungen an OmniTune (bis v1.7.0 „Update Center“, bis v1.2.0 „ALERION Update“). Format nach *Keep a Changelog*, Versionierung nach SemVer.
 
+## [2.0.2] - 2026-12-23
+### Changed
+- Repository heißt jetzt `P3rc1v4l/OmniTune`, das Paket `OmniTune-vX.Y.Z.zip`. Die alten Paketnamen
+  liegen weiter bei, damit ältere Versionen aktualisieren können.
+
 ## [2.0.1] - 2026-12-23
 ### Security
 - ZIP-Bibliothek auf Version 9 angehoben; sie behebt sechs bekannte Sicherheitsmeldungen

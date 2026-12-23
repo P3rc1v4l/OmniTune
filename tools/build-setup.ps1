@@ -3,7 +3,7 @@
     Builds OmniTune-Setup-v<version>.exe with Windows' built-in IExpress.
     The EXE contains the release ZIP and a tiny launcher; double-click -> one admin prompt -> installed.
 .PARAMETER Zip
-    Release ZIP to embed (UpdateCenter-v<version>.zip).
+    Release ZIP to embed (OmniTune-v<version>.zip).
 .PARAMETER OutDir
     Where to write the EXE.
 .NOTES
@@ -19,13 +19,13 @@ $version = [regex]::Match((Split-Path $Zip -Leaf), 'v(\d+\.\d+\.\d+)').Groups[1]
 if (-not $version) { throw 'Zip name must contain v<major.minor.patch>' }
 $stage = Join-Path $env:TEMP ("uc-setup-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $stage | Out-Null
-Copy-Item $Zip (Join-Path $stage 'UpdateCenter.zip')
+Copy-Item $Zip (Join-Path $stage 'OmniTune.zip')
 
 # IExpress cannot keep folders, so the EXE carries the ZIP and unpacks it itself.
 @'
 @echo off
 set "UCDIR=%TEMP%\OmniTuneSetup-%RANDOM%%RANDOM%%RANDOM%"
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath $env:UCDIR -Recurse -Force -ErrorAction SilentlyContinue; Expand-Archive -LiteralPath '%~dp0UpdateCenter.zip' -DestinationPath $env:UCDIR -Force; Get-ChildItem $env:UCDIR -Recurse -File | Unblock-File; & (Join-Path $env:UCDIR 'Install.ps1')"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath $env:UCDIR -Recurse -Force -ErrorAction SilentlyContinue; Expand-Archive -LiteralPath '%~dp0OmniTune.zip' -DestinationPath $env:UCDIR -Force; Get-ChildItem $env:UCDIR -Recurse -File | Unblock-File; & (Join-Path $env:UCDIR 'Install.ps1')"
 '@ | Set-Content (Join-Path $stage 'setup.cmd') -Encoding ASCII
 
 $final = Join-Path (Resolve-Path $OutDir) "OmniTune-Setup-v$version.exe"
@@ -41,7 +41,7 @@ $lines = @(
     'AdminQuietInstCmd=%AdminQuietInstCmd%', 'UserQuietInstCmd=%UserQuietInstCmd%', 'SourceFiles=SourceFiles',
     '[Strings]', 'InstallPrompt=', 'DisplayLicense=', 'FinishMessage=', "TargetName=$exe", 'FriendlyName=OmniTune Setup',
     'AppLaunched=cmd.exe /c setup.cmd', 'PostInstallCmd=<None>', 'AdminQuietInstCmd=', 'UserQuietInstCmd=',
-    'FILE0="setup.cmd"', 'FILE1="UpdateCenter.zip"',
+    'FILE0="setup.cmd"', 'FILE1="OmniTune.zip"',
     '[SourceFiles]', "SourceFiles0=$stage\", '[SourceFiles0]', '%FILE0%=', '%FILE1%='
 )
 $sedFile = Join-Path $stage 'setup.sed'
