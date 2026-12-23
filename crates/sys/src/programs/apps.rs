@@ -54,6 +54,7 @@ pub(crate) struct App {
     pub installed: String,
     pub uninstall: String,
     pub quiet: String,
+    pub icon: String,
     pub product_code: String,
     pub location: String,
     pub winget: Option<String>,
@@ -67,6 +68,21 @@ impl App {
             Origin::Registry { hive, .. } => hive.user,
             Origin::Store { .. } => true,
         }
+    }
+
+    /// Existing files this entry refers to: uninstallers and the icon (`path,index`).
+    pub(crate) fn files(&self) -> Vec<PathBuf> {
+        let icon = match self.icon.rsplit_once(',') {
+            Some((path, index)) if index.trim().parse::<i32>().is_ok() => path,
+            _ => self.icon.as_str(),
+        };
+        let mut files = common::command_files(&self.uninstall);
+        files.extend(common::command_files(&self.quiet));
+        files.extend(
+            common::normalize(icon)
+                .filter(|p| !p.to_string_lossy().starts_with(r"\\") && p.is_file()),
+        );
+        files
     }
 }
 
@@ -133,6 +149,7 @@ fn read_entry(hive: &Hive, key_name: &str, key: &Key) -> Option<App> {
         installed,
         uninstall,
         quiet,
+        icon: text("DisplayIcon"),
         product_code,
         location: text("InstallLocation"),
         winget: None,
@@ -228,6 +245,7 @@ fn read_package(p: &Package) -> Option<App> {
         installed: String::new(),
         uninstall: String::new(),
         quiet: String::new(),
+        icon: String::new(),
         product_code: String::new(),
         location: p
             .InstalledLocation()
@@ -273,6 +291,7 @@ pub(crate) fn winget_path() -> Option<PathBuf> {
 pub(crate) struct Row {
     pub name: String,
     pub id: String,
+    pub version: String,
     pub source: String,
 }
 
@@ -305,36 +324,63 @@ pub(crate) fn parse_winget_list<S: AsRef<str>>(lines: &[S]) -> Vec<Row> {
                 chars[from..to].iter().collect::<String>().trim().to_string()
             };
             let id = cell(1);
-            (!id.is_empty()).then(|| Row { name: cell(0), id, source: cell(starts.len() - 1) })
+            // Without a fourth column the third one is the source.
+            let version = if starts.len() > 3 { cell(2) } else { String::new() };
+            (!id.is_empty()).then(|| Row {
+                name: cell(0),
+                id,
+                version,
+                source: cell(starts.len() - 1),
+            })
         })
         .collect()
 }
 
-/// Only real repository ids; ambiguous names are not guessed.
+/// The app a row means. All apps with a fitting name count, whatever else is known about them; a
+/// cut or ambiguous name is only accepted together with the version.
+fn row_target(apps: &[App], row: &Row, cut: bool) -> Option<usize> {
+    let name = row.name.to_lowercase();
+    let prefix = name.trim_end_matches(['\u{2026}', '.']).trim();
+    if prefix.is_empty() {
+        return None;
+    }
+    let hits: Vec<usize> = (0..apps.len())
+        .filter(|i| {
+            let app = apps[*i].name.to_lowercase();
+            if cut { app.starts_with(prefix) } else { app == name }
+        })
+        .collect();
+    if let ([i], false) = (&hits[..], cut) {
+        return Some(*i);
+    }
+    let same: Vec<usize> = hits
+        .into_iter()
+        .filter(|i| !row.version.is_empty() && apps[*i].version.eq_ignore_ascii_case(&row.version))
+        .collect();
+    if let [i] = same[..] { Some(i) } else { None }
+}
+
+/// Only real repository ids; ambiguous names are not guessed, because the id is used to uninstall.
 pub(crate) fn map_winget_ids(apps: &mut [App], rows: &[Row]) {
+    let mut claims: Vec<Vec<&Row>> = vec![Vec::new(); apps.len()];
     for row in rows {
-        if row.source != "winget" || !valid_package_id(&row.id) {
-            continue;
-        }
         let cut = row.name.ends_with('\u{2026}') || row.name.ends_with("...");
-        let prefix = row.name.trim_end_matches(['\u{2026}', '.']).trim().to_lowercase();
-        if prefix.is_empty() {
-            continue;
+        let usable = row.source == "winget" && valid_package_id(&row.id);
+        // A cut row that is not from winget may still be the one this app belongs to.
+        if (usable || cut)
+            && let Some(i) = row_target(apps, row, cut)
+        {
+            claims[i].push(row);
         }
-        let hits: Vec<usize> = apps
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| {
-                let name = a.name.to_lowercase();
-                matches!(a.origin, Origin::Registry { .. })
-                    && a.winget.is_none()
-                    && name.starts_with(&prefix)
-                    && (cut || name == row.name.to_lowercase())
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if let [i] = hits[..] {
-            apps[i].winget = Some(row.id.clone());
+    }
+    for (app, claims) in apps.iter_mut().zip(claims) {
+        if let Some(first) = claims.first()
+            && matches!(app.origin, Origin::Registry { .. })
+            && first.source == "winget"
+            && valid_package_id(&first.id)
+            && claims.iter().all(|r| r.id == first.id)
+        {
+            app.winget = Some(first.id.clone());
         }
     }
 }
@@ -369,6 +415,7 @@ mod tests {
             installed: String::new(),
             uninstall: String::new(),
             quiet: String::new(),
+            icon: String::new(),
             product_code: String::new(),
             location: String::new(),
             winget: None,
@@ -389,11 +436,13 @@ mod tests {
         let rows = parse_winget_list(&lines);
         assert_eq!(
             rows[0],
-            Row { name: "Büro Tool".into(), id: "Acme.Buero".into(), source: "winget".into() }
+            Row { name: "Büro Tool".into(), id: "Acme.Buero".into(), version: "1.0".into(), source: "winget".into() }
         );
+        let mut long = app("A very long program name");
+        long.version = "2.0".into();
         let mut apps = [
             app("Büro Tool"),
-            app("A very long program name"),
+            long,
             app("Twice"),
             app("Twice"),
             app("Local"),
@@ -401,6 +450,43 @@ mod tests {
         map_winget_ids(&mut apps, &rows);
         let ids: Vec<_> = apps.iter().map(|a| a.winget.as_deref().unwrap_or("-")).collect();
         assert_eq!(ids, ["Acme.Buero", "Acme.Long", "-", "-", "-"]);
+    }
+
+    #[test]
+    fn cut_or_ambiguous_names_need_the_version() {
+        let row = |name: &str, id: &str, version: &str| Row {
+            name: name.into(),
+            id: id.into(),
+            version: version.into(),
+            source: "winget".into(),
+        };
+        let versioned = |name: &str, version: &str| App { version: version.into(), ..app(name) };
+        let ids = |mut apps: Vec<App>, rows: &[Row]| -> Vec<Option<String>> {
+            map_winget_ids(&mut apps, rows);
+            apps.into_iter().map(|a| a.winget).collect()
+        };
+        let cut = "Contoso Studio Pro\u{2026}";
+        // The only app with that prefix is a different one than winget means.
+        assert_eq!(ids(vec![versioned("Contoso Studio Program", "9")], &[row(cut, "C.Pro", "1")]), [None]);
+        let two = || vec![versioned("Contoso Studio Pro A", "1"), versioned("Contoso Studio Pro B", "2")];
+        assert_eq!(ids(two(), &[row(cut, "C.B", "2")]), [None, Some("C.B".into())]);
+        assert_eq!(ids(two(), &[row(cut, "C.B", "3")]), [None, None]);
+        // An app that already has an id still makes the prefix ambiguous.
+        let exact = row("Contoso Studio Pro A", "C.A", "1");
+        assert_eq!(ids(two(), &[exact, row(cut, "C.B", "7")]), [Some("C.A".into()), None]);
+        // Two rows claim the same app.
+        assert_eq!(ids(two(), &[row(cut, "C.B", "2"), row(cut, "C.X", "2")]), [None, None]);
+    }
+
+    #[test]
+    fn files_of_an_entry() {
+        let ping = crate::paths::tool("ping.exe");
+        let a = App {
+            uninstall: r"C:\missing\u.exe /S".into(),
+            icon: format!("\"{}\",-3", ping.display()),
+            ..app("x")
+        };
+        assert_eq!(a.files(), [ping]);
     }
 
     #[test]

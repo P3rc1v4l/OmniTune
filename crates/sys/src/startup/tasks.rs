@@ -34,6 +34,26 @@ fn service() -> windows::core::Result<ITaskService> {
     }
 }
 
+/// Program and arguments of all program actions of a task.
+fn commands(task: &IRegisteredTask) -> windows::core::Result<Vec<String>> {
+    let mut out = Vec::new();
+    // SAFETY: COM getters writing into local out parameters.
+    unsafe {
+        let actions = task.Definition()?.Actions()?;
+        let mut count = 0i32;
+        actions.Count(&mut count)?;
+        for i in 1..=count {
+            // Other action types do not have this interface.
+            let Ok(exec) = actions.get_Item(i)?.cast::<IExecAction>() else { continue };
+            let (mut path, mut args) = (BSTR::new(), BSTR::new());
+            exec.Path(&mut path)?;
+            exec.Arguments(&mut args)?;
+            out.push(format!("\"{}\" {args}", path.to_string().trim_matches('"')));
+        }
+    }
+    Ok(out)
+}
+
 /// `None` for tasks without a logon trigger.
 fn read(task: &IRegisteredTask) -> windows::core::Result<Option<Task>> {
     // SAFETY: COM getters writing into local out parameters.
@@ -91,14 +111,14 @@ fn read(task: &IRegisteredTask) -> windows::core::Result<Option<Task>> {
     }
 }
 
-fn walk(folder: &ITaskFolder, out: &mut Vec<Task>, depth: u8) {
+fn walk(folder: &ITaskFolder, visit: &mut dyn FnMut(&IRegisteredTask), depth: u8) {
     // SAFETY: COM enumeration with one based indices.
     unsafe {
         if let Ok(tasks) = folder.GetTasks(TASK_ENUM_HIDDEN.0) {
             let count = tasks.Count().unwrap_or(0);
             for i in 1..=count {
                 if let Ok(task) = tasks.get_Item(&VARIANT::from(i)) {
-                    out.extend(read(&task).ok().flatten());
+                    visit(&task);
                 }
             }
         }
@@ -112,20 +132,32 @@ fn walk(folder: &ITaskFolder, out: &mut Vec<Task>, depth: u8) {
                 let microsoft =
                     sub.Path().is_ok_and(|p| p.to_string().eq_ignore_ascii_case(r"\Microsoft"));
                 if !microsoft {
-                    walk(&sub, out, depth - 1);
+                    walk(&sub, visit, depth - 1);
                 }
             }
         }
     }
 }
 
-/// Only what this account is allowed to see.
-pub(crate) fn logon_tasks() -> windows::core::Result<Vec<Task>> {
+fn visit_all(visit: &mut dyn FnMut(&IRegisteredTask)) -> windows::core::Result<()> {
     let _com = Com::init();
-    let mut out = Vec::new();
     // SAFETY: the root folder path is a valid BSTR.
     let root = unsafe { service()?.GetFolder(&BSTR::from("\\"))? };
-    walk(&root, &mut out, 8);
+    walk(&root, visit, 8);
+    Ok(())
+}
+
+/// Only what this account is allowed to see.
+pub(crate) fn logon_tasks() -> windows::core::Result<Vec<Task>> {
+    let mut out = Vec::new();
+    visit_all(&mut |task| out.extend(read(task).ok().flatten()))?;
+    Ok(out)
+}
+
+/// Command lines of all visible tasks, whatever triggers them.
+pub(crate) fn all_commands() -> windows::core::Result<Vec<String>> {
+    let mut out = Vec::new();
+    visit_all(&mut |task| out.extend(commands(task).unwrap_or_default()))?;
     Ok(out)
 }
 

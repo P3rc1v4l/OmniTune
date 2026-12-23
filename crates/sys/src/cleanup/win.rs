@@ -20,15 +20,21 @@ use windows::Win32::System::Services::{
     SERVICE_START, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STOP, SERVICE_STOPPED,
     StartServiceW,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::Shell::{
     SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO,
     SHQueryRecycleBinW,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{PCWSTR, PWSTR, w};
+use windows_registry::LOCAL_MACHINE;
 
-/// Lower case executable names of all processes; `None` when they cannot be listed.
-pub fn running_processes() -> Option<HashSet<String>> {
+use super::walk::Keep;
+
+/// Id and lower case executable name of all processes; `None` when they cannot be listed.
+fn processes() -> Option<Vec<(u32, String)>> {
     // SAFETY: the snapshot handle is closed below; the entry carries its own size.
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
@@ -36,16 +42,87 @@ pub fn running_processes() -> Option<HashSet<String>> {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        let mut names = HashSet::new();
+        let mut list = Vec::new();
         let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
         while more {
             let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
-            names.insert(String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+            list.push((entry.th32ProcessID, name));
             more = Process32NextW(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);
-        (!names.is_empty()).then_some(names)
+        (!list.is_empty()).then_some(list)
     }
+}
+
+pub fn running_processes() -> Option<HashSet<String>> {
+    Some(processes()?.into_iter().map(|p| p.1).collect())
+}
+
+fn process_ids() -> Option<Vec<u32>> {
+    Some(processes()?.into_iter().map(|p| p.0).collect())
+}
+
+/// Full paths in `PendingFileRenameOperations`: pairs of source and target, where an empty target
+/// means "delete". The value contains empty strings, so it is no regular multi string.
+fn pending_paths(data: &[u8]) -> Vec<String> {
+    let units: Vec<u16> =
+        data.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    units
+        .split(|u| *u == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let s = String::from_utf16_lossy(s);
+            let s = s.trim_start_matches(['!', '*', '1', '2']);
+            s.strip_prefix(r"\??\").unwrap_or(s).to_string()
+        })
+        .collect()
+}
+
+/// Lower case path without 8.3 short names; for a missing file at least its folder is resolved.
+fn long_form(path: &str) -> String {
+    let path = Path::new(path);
+    let full = std::fs::canonicalize(path).ok().or_else(|| {
+        Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?))
+    });
+    let full = full.unwrap_or_else(|| path.to_path_buf());
+    full.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase()
+}
+
+/// Programs that are running and files a pending installation replaces at the next start.
+pub fn needed_files() -> Keep {
+    let mut keep = Keep::default();
+    match LOCAL_MACHINE.open(r"SYSTEM\CurrentControlSet\Control\Session Manager") {
+        Ok(key) => {
+            for name in ["PendingFileRenameOperations", "PendingFileRenameOperations2"] {
+                match key.get_value(name) {
+                    Ok(v) => keep.paths.extend(pending_paths(&v)),
+                    // File not found: nothing is pending.
+                    Err(e) if e.code().0 as u32 == 0x8007_0002 => {}
+                    Err(_) => keep.unknown = true,
+                }
+            }
+        }
+        Err(_) => keep.unknown = true,
+    }
+    let Some(ids) = process_ids() else { return Keep { unknown: true, ..keep } };
+    for id in ids {
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: the process handle is closed; the buffer has the stated length. Protected
+        // processes cannot be asked, but those never run from a temporary folder.
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) else { continue };
+            if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
+                keep.paths.push(String::from_utf16_lossy(&buf[..len as usize]));
+            }
+            let _ = CloseHandle(process);
+        }
+    }
+    keep.paths.sort();
+    keep.paths.dedup();
+    keep.paths = keep.paths.iter().map(|p| long_form(p)).collect();
+    keep
 }
 
 pub fn free_space(dir: &Path) -> Option<u64> {
@@ -194,5 +271,24 @@ impl Drop for StoppedServices {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_operations_with_empty_targets() {
+        let text = "\\??\\C:\\Temp\\a.tmp\0\0\\??\\C:\\Temp\\b.tmp\0!\\??\\C:\\App\\b.dll\0\0";
+        let data: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(pending_paths(&data), [r"C:\Temp\a.tmp", r"C:\Temp\b.tmp", r"C:\App\b.dll"]);
+    }
+
+    #[test]
+    fn own_program_is_among_the_needed_files() {
+        let keep = needed_files();
+        let own = long_form(&std::env::current_exe().unwrap().to_string_lossy());
+        assert!(keep.unknown || keep.paths.contains(&own));
     }
 }

@@ -4,7 +4,10 @@ use egui_kittest::Harness;
 use omni_core::settings::{ThemeChoice, UserSettings};
 use omni_core::{Action, Item, Lang, Module, Report, ScanResult, Severity, Status, Text, t};
 
-use super::{App, ModuleState, SCAN_MODULES, theme};
+use omni_core::Job;
+use omni_sys::dispatch::JobOutput;
+
+use super::{App, ModuleState, Msg, Running, SCAN_MODULES, merge_exclusions, theme, uninstalled};
 
 fn item(module: Module, n: usize) -> Item {
     let (group, title, subtitle) = match module {
@@ -65,6 +68,7 @@ fn sample(app: &mut App, page: Module, theme_choice: ThemeChoice) {
             focused: (m == Module::Updates).then(|| items[0].id.clone()),
             result: Some(ScanResult { items, notes: Vec::new() }),
             scanning: false,
+            generation: 0,
         };
         app.modules.insert(m, state);
     }
@@ -158,4 +162,179 @@ fn live_pages() {
         h.run_steps(2);
         h.render().expect("render").save(format!("{dir}/live-{page:?}.png")).expect("save");
     }
+}
+
+/// An app with sample data and a running job, so that whatever a test asks for only gets queued
+/// and nothing is started on this machine.
+fn busy_app(ctx: &eframe::egui::Context, module: Module) -> App {
+    let mut app = App::new(ctx);
+    sample(&mut app, module, ThemeChoice::Dark);
+    app.last_report = None;
+    app.running = Some(Running {
+        seq: 1,
+        title: "x".into(),
+        module,
+        fraction: None,
+        step: String::new(),
+        dry_run: true,
+        cancelling: false,
+        uninstalling: Vec::new(),
+        scan_only: false,
+        saving: None,
+    });
+    app
+}
+
+fn queued_exclusions(app: &App) -> Vec<Vec<String>> {
+    app.queue
+        .iter()
+        .filter_map(|(job, _)| match job {
+            Job::SaveMachineSettings { settings } => Some(settings.excluded.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn excluding_leaves_unsaved_settings_alone() {
+    let mut app = busy_app(&Default::default(), Module::Updates);
+    app.saved_machine = Default::default();
+    app.machine = Default::default();
+    app.machine.log_retention_days = 77;
+    app.act(Module::Updates, Action::Exclude, vec!["a".into()]);
+    app.act(Module::Updates, Action::Exclude, vec!["b".into()]);
+    let Some((Job::SaveMachineSettings { settings }, _)) = app.queue.front() else { panic!("not queued") };
+    assert_ne!(settings.log_retention_days, 77);
+    assert_eq!(app.machine.log_retention_days, 77);
+    // The second one builds on the first, which is not stored yet; so does saving the page.
+    assert_eq!(queued_exclusions(&app), [vec!["a"], vec!["a", "b"]]);
+    app.save_machine(app.machine.clone());
+    assert_eq!(queued_exclusions(&app)[2], ["a", "b"]);
+}
+
+#[test]
+fn exclusions_merge_into_edited_settings() {
+    let list = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let mut edited = list(&["old", "typed"]);
+    merge_exclusions(&mut edited, &list(&["old", "taken-out"]), &list(&["taken-out", "new"]));
+    assert_eq!(edited, ["typed", "new"]);
+}
+
+#[test]
+fn outdated_scans_are_dropped() {
+    let mut app = busy_app(&Default::default(), Module::Security);
+    let scan = |id: &str| ScanResult { items: vec![Item { id: id.into(), ..Item::default() }], notes: Vec::new() };
+    let state = app.state(Module::Security);
+    state.generation = 5;
+    state.scanning = true;
+    app.running.as_mut().unwrap().scan_only = true;
+    // The administrator's scan replaces the one still under way.
+    let output = JobOutput { scan: Some(scan("admin")), ..JobOutput::default() };
+    app.handle(Msg::Done { seq: 1, output, not_started: false });
+    app.handle(Msg::Scanned { module: Module::Security, generation: 5, result: scan("old") });
+    let state = app.state(Module::Security);
+    assert_eq!(state.items()[0].id, "admin");
+    assert!(!state.scanning);
+    assert!(app.last_report.is_none());
+    app.handle(Msg::Scanned { module: Module::Security, generation: 6, result: scan("new") });
+    assert_eq!(app.state(Module::Security).items()[0].id, "new");
+}
+
+#[test]
+fn declined_administrator_prompt_drops_waiting_jobs() {
+    let mut app = busy_app(&Default::default(), Module::Programs);
+    app.running.as_mut().unwrap().uninstalling = vec!["app".into()];
+    app.run(Job::Clean { ids: vec!["x".into()] });
+    let mut output = JobOutput::default();
+    output.report.push(Text::raw("x"), Status::Failed, Text::default());
+    app.handle(Msg::Done { seq: 1, output, not_started: true });
+    assert!(app.queue.is_empty() && app.running.is_none());
+    assert!(app.leftovers.is_none() && app.leftover_queue.is_empty());
+    assert!(app.state(Module::Programs).result.is_some(), "nothing changed, so the list stays");
+    let states: Vec<Status> = app.last_report.unwrap().1.outcomes.iter().map(|o| o.status).collect();
+    assert_eq!(states, [Status::Failed, Status::Skipped]);
+}
+
+#[test]
+fn leftovers_are_searched_only_for_removed_apps() {
+    let mut report = Report::default();
+    for s in [Status::Done, Status::Failed, Status::DoneRebootRequired, Status::Cancelled] {
+        report.push(Text::raw("x"), s, Text::default());
+    }
+    let ids = ["a", "b", "c", "d"].map(String::from).to_vec();
+    assert_eq!(uninstalled(ids, &report), ["a", "c"]);
+}
+
+#[test]
+fn failed_leftover_search_is_shown() {
+    let mut app = busy_app(&Default::default(), Module::Programs);
+    app.leftovers = Some(super::Leftovers { app_id: "a".into(), result: None, selected: Default::default() });
+    let result = ScanResult { items: Vec::new(), notes: vec![(Severity::Warn, Text::raw("unreadable"))] };
+    app.handle(Msg::Leftovers { app_id: "a".into(), result });
+    assert!(app.leftovers.as_ref().is_some_and(|l| l.result.is_some()));
+    app.handle(Msg::Leftovers { app_id: "a".into(), result: ScanResult::default() });
+    assert!(app.leftovers.is_none());
+}
+
+#[test]
+fn open_menu_stays_with_its_item() {
+    use egui_kittest::kittest::Queryable;
+    use std::{cell::RefCell, rc::Rc};
+
+    let app: Rc<RefCell<Option<App>>> = Rc::default();
+    let shown = app.clone();
+    let mut h = Harness::builder().with_size(eframe::egui::vec2(1240.0, 780.0)).with_accessibility_check(false).build_ui(move |ui| {
+        let mut slot = shown.borrow_mut();
+        match slot.as_mut() {
+            None => {
+                theme::fonts(ui.ctx());
+                let mut a = App::new(ui.ctx());
+                sample(&mut a, Module::Updates, ThemeChoice::Dark);
+                let items = &mut a.state(Module::Updates).result.as_mut().unwrap().items;
+                for (n, item) in items.iter_mut().enumerate() {
+                    item.title = Text::raw(format!("Row{n}"));
+                }
+                a.state(Module::Updates).focused = None;
+                *slot = Some(a);
+            }
+            Some(a) => a.draw(ui),
+        }
+    });
+    h.run_steps(4);
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Row2").click_secondary();
+    h.run_steps(3);
+    // Two rows above vanish while the menu is open.
+    let removed = |app: &mut App| {
+        let state = app.state(Module::Updates);
+        state.result.as_mut().unwrap().items.drain(..2);
+        state.focused = None;
+    };
+    removed(app.borrow_mut().as_mut().unwrap());
+    h.run_steps(3);
+    h.get_by_label("Name kopieren").click();
+    h.run_steps(1);
+    let copied = h.output().platform_output.commands.iter().any(
+        |c| matches!(c, eframe::egui::OutputCommand::CopyText(t) if t == "Row2"),
+    );
+    assert!(copied, "{:?}", h.output().platform_output.commands);
+}
+
+#[test]
+fn scan_by_another_administrator_keeps_own_startup_entries() {
+    let own = "HKCU-Run|mine";
+    let scan_with = |notes: Vec<(Severity, Text)>| {
+        let mut app = busy_app(&Default::default(), Module::Startup);
+        assert!(!omni_sys::dispatch::needs_admin(&Job::RemoveStartup { id: own.into() }));
+        app.state(Module::Startup).result.as_mut().unwrap().items =
+            [own, "machine|gone"].map(|id| Item { id: id.into(), ..Item::default() }).to_vec();
+        let scan = ScanResult { items: vec![Item { id: "machine|new".into(), ..Item::default() }], notes };
+        app.handle(Msg::Done { seq: 1, output: JobOutput { scan: Some(scan), ..JobOutput::default() }, not_started: false });
+        let state = app.state(Module::Startup);
+        let notes = state.result.as_ref().unwrap().notes.len();
+        (state.items().iter().map(|i| i.id.clone()).collect::<Vec<_>>(), notes)
+    };
+    let foreign = vec![(Severity::Warn, omni_sys::optimize::foreign_scan_text())];
+    assert_eq!(scan_with(foreign), (vec!["machine|new".to_string(), own.to_string()], 0));
+    // Same account: what is missing is really gone.
+    assert_eq!(scan_with(Vec::new()), (vec!["machine|new".to_string()], 0));
 }

@@ -5,7 +5,7 @@ use super::*;
 use crate::cleanup::testutil::{TempDir, junction};
 
 fn run(root: &TempDir, rel: &str, rules: Rules, delete: bool) -> Result<Stats, Error> {
-    walk(&root.base(), rel, rules, delete, &Cancel::default(), &mut |_| {})
+    walk(&root.base(), rel, rules, delete, &Cancel::default(), None, &mut |_| {})
 }
 
 fn file(path: &Path, len: usize) {
@@ -61,7 +61,7 @@ fn junction_as_root_or_ancestor_is_refused() {
     assert_eq!(run(&t, "root", Rules::default(), true), Err(Error::Unsafe));
     assert_eq!(run(&t, "root/inner", Rules::default(), true), Err(Error::Unsafe));
     let base = Base { path: t.path().join("root"), user_writable: false };
-    let r = walk(&base, "inner", Rules::default(), true, &Cancel::default(), &mut |_| {});
+    let r = walk(&base, "inner", Rules::default(), true, &Cancel::default(), None, &mut |_| {});
     assert_eq!(r, Err(Error::Unsafe));
     assert!(t.path().join("victim/inner/keep.txt").exists());
 }
@@ -71,7 +71,7 @@ fn bad_bases_and_relative_parts_are_refused() {
     let t = TempDir::new("bad");
     for path in [PathBuf::new(), PathBuf::from("Temp"), PathBuf::from(r"\Temp")] {
         let base = Base { path, user_writable: false };
-        let r = walk(&base, "", Rules::default(), false, &Cancel::default(), &mut |_| {});
+        let r = walk(&base, "", Rules::default(), false, &Cancel::default(), None, &mut |_| {});
         assert_eq!(r, Err(Error::Unsafe));
     }
     let drive = Base { path: PathBuf::from(r"C:\"), user_writable: false };
@@ -105,6 +105,7 @@ fn folder_swapped_for_junction_after_listing_is_not_entered() {
         cutoff: 0,
         stats: Stats::default(),
         tick: &mut tick,
+        keep: None,
         before_open: Some(&swap),
     };
     w.dir(&root, 0);
@@ -186,7 +187,7 @@ fn many_entries_and_cancel() {
     assert_eq!(run(&t, "root", Rules::default(), false).unwrap().files, 1500);
     let cancel = Cancel::default();
     let stop = cancel.clone();
-    let done = walk(&t.base(), "root", Rules::default(), true, &cancel, &mut |s| {
+    let done = walk(&t.base(), "root", Rules::default(), true, &cancel, None, &mut |s| {
         if s.files == 10 {
             stop.cancel();
         }
@@ -194,4 +195,43 @@ fn many_entries_and_cancel() {
     .unwrap();
     assert!(done.cancelled);
     assert_eq!(done.files, 10);
+}
+
+#[test]
+fn guarded_entries_and_folders_in_use_stay_complete() {
+    let t = TempDir::new("guard");
+    for f in ["pending/deep/setup.tmp", "pending/other.tmp", "busy/a.tmp", "busy/sub/open.tmp", "free/a.tmp", "single.tmp"] {
+        file(&t.path().join("root").join(f), 10);
+    }
+    // A program running out of the temporary folder.
+    let exe = t.path().join("root/running/tool.exe");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::copy(crate::paths::tool("ping.exe"), &exe).unwrap();
+    let mut child = std::process::Command::new(&exe)
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let _open = fs::OpenOptions::new().read(true).share_mode(7).open(t.path().join("root/busy/sub/open.tmp")).unwrap();
+    let root = fs::canonicalize(t.path().join("root")).unwrap();
+    let root = root.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase();
+    let keep = Keep {
+        paths: vec![format!(r"{root}\pending\deep\setup.tmp"), format!(r"{root}\single.tmp")],
+        unknown: false,
+    };
+    let all = Keep { unknown: true, ..Keep::default() };
+    let go = |keep: &Keep, delete| {
+        walk(&t.base(), "root", Rules::default(), delete, &Cancel::default(), Some(keep), &mut |_| {}).unwrap()
+    };
+    assert_eq!((go(&all, true).files, go(&all, true).kept), (0, 5));
+    let measured = go(&keep, false);
+    let done = go(&keep, true);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(measured.kept, 2);
+    assert_eq!((done.files, done.kept, done.skipped), (1, 4, 0));
+    for f in ["pending/deep/setup.tmp", "pending/other.tmp", "busy/a.tmp", "running/tool.exe", "single.tmp"] {
+        assert!(t.path().join("root").join(f).exists(), "{f}");
+    }
+    assert!(!t.path().join("root/free").exists());
 }

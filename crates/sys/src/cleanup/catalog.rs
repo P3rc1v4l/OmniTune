@@ -59,7 +59,16 @@ pub enum Kind {
     Components,
 }
 
+/// Places that belong to another account than the signed-in user (see `Category::withhold`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Withheld {
+    Nothing,
+    Some,
+    All,
+}
+
 pub struct Category {
+    pub withheld: Withheld,
     pub id: &'static str,
     pub group: Text,
     pub title: Text,
@@ -74,6 +83,7 @@ pub struct Category {
 impl Category {
     fn new(id: &'static str, group: Text, title: Text, subtitle: Text) -> Self {
         Self {
+            withheld: Withheld::Nothing,
             id,
             group,
             title,
@@ -83,6 +93,18 @@ impl Category {
             processes: &[],
             places: Vec::new(),
         }
+    }
+    /// Drops everything that lives in the profile of the running account.
+    pub fn withhold(&mut self) {
+        let before = self.places.len();
+        self.places.retain(|p| !p.base.user_writable);
+        self.withheld = if self.kind == Kind::RecycleBin || (before > 0 && self.places.is_empty()) {
+            Withheld::All
+        } else if self.places.len() < before {
+            Withheld::Some
+        } else {
+            Withheld::Nothing
+        };
     }
     fn place(mut self, base: Base, rel: impl Into<String>, rules: Rules) -> Self {
         self.places.push(Place { base, rel: rel.into(), rules });
@@ -302,20 +324,25 @@ fn windows(r: &Roots) -> Vec<Category> {
     let group = t!("Windows", "Windows");
     let new = |id, group: &Text, title, subtitle| Category::new(id, group.clone(), title, subtitle);
 
+    let temp_subtitle = t!(
+        "Älter als 7 Tage. Was laufende Programme oder ausstehende Installationen brauchen, bleibt.",
+        "Older than 7 days. Whatever running programs or pending installations need is kept."
+    );
+    let temp_rules = Rules { guarded: true, ..older_than(7) };
     let user_temp = new(
         "temp-user",
         &temp,
         t!("Temporäre Benutzerdateien", "User temporary files"),
-        t!("Älter als ein Tag.", "Older than one day."),
+        temp_subtitle.clone(),
     )
-    .place(local.clone(), "Temp", older_than(1));
+    .place(local.clone(), "Temp", temp_rules);
     let system_temp = new(
         "temp-windows",
         &temp,
         t!("Temporäre Windows-Dateien", "Windows temporary files"),
-        t!("Älter als ein Tag.", "Older than one day."),
+        temp_subtitle,
     )
-    .place(win.clone(), "Temp", older_than(1));
+    .place(win.clone(), "Temp", temp_rules);
 
     let update = new(
         "windows-update",

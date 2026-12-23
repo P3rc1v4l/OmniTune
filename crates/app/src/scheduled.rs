@@ -2,6 +2,7 @@
 use std::time::Duration;
 
 use omni_core::job::Job;
+use omni_core::settings::{Frequency, NEVER_UNATTENDED};
 use omni_core::{Action, Cancel, Module, Status, t};
 use omni_sys::{dispatch, history, store};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -22,6 +23,10 @@ pub fn run(dry_run: bool) -> i32 {
         return 3;
     }
     let settings = store::machine_settings();
+    // A task that outlived its deletion must not do anything.
+    if settings.schedule.frequency == Frequency::Off {
+        return 0;
+    }
     history::prune(settings.log_retention_days);
     let title = t!("Geplante Wartung", "Scheduled maintenance");
     let postpone = if on_low_battery(settings.min_battery_percent) {
@@ -60,8 +65,10 @@ pub fn run(dry_run: bool) -> i32 {
             failed += exec::execute(&Job::Update { ids }, dry_run, cancel.clone(), |_| {}).report.failed();
         }
     }
-    if !settings.schedule.cleanup.is_empty() {
-        let job = Job::Clean { ids: settings.schedule.cleanup.clone() };
+    let mut ids = settings.schedule.cleanup.clone();
+    ids.retain(|id| !NEVER_UNATTENDED.contains(&id.as_str()));
+    if !ids.is_empty() {
+        let job = Job::Clean { ids };
         failed += exec::execute(&job, dry_run, cancel, |_| {}).report.failed();
     }
     i32::from(failed > 0)

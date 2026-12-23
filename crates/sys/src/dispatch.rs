@@ -61,6 +61,11 @@ pub fn title(job: &Job) -> (Module, Text) {
 }
 
 pub fn run(job: &Job, ctx: &Ctx) -> JobOutput {
+    // Every job that will be recorded also drops what is too old by now, with or without the
+    // scheduled maintenance.
+    if !ctx.dry_run && !matches!(job, Job::Scan { .. } | Job::SaveMachineSettings { .. }) {
+        crate::history::prune(store::machine_settings().log_retention_days);
+    }
     match job {
         Job::Update { ids } => report(updates::apply(ctx, ids, &store::machine_settings())),
         Job::Clean { ids } => report(cleanup::clean(ctx, ids)),
@@ -78,11 +83,17 @@ pub fn run(job: &Job, ctx: &Ctx) -> JobOutput {
             let mut r = Report::default();
             let title = t!("Einstellungen", "Settings");
             let saved = store::save_machine_settings(settings)
-                .map_err(|e| e.to_string())
+                .map_err(|e| Text::raw(e.to_string()))
                 .and_then(|()| crate::schedule::apply(&store::machine_settings()));
             match saved {
-                Ok(()) => r.push(title, Status::Done, t!("gespeichert", "saved")),
-                Err(e) => r.push(title, Status::Failed, Text::raw(e)),
+                Ok(hint) => {
+                    r.push(title, Status::Done, t!("gespeichert", "saved"));
+                    if let Some(hint) = hint {
+                        // Not plain success: the maintenance may never run.
+                        r.push(t!("Geplante Wartung", "Scheduled maintenance"), Status::Skipped, hint);
+                    }
+                }
+                Err(e) => r.push(title, Status::Failed, e),
             }
             report(r)
         }

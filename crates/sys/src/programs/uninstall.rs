@@ -283,7 +283,15 @@ pub(crate) fn uninstall_app(
             }
         };
         if exit.timed_out {
-            return report.push(title, Status::Failed, t!("Zeitüberschreitung", "Timed out"));
+            // It was not stopped; starting another method next to it would only do harm.
+            return report.push(
+                title,
+                Status::Failed,
+                t!(
+                    "Das Deinstallationsprogramm läuft noch. Bitte dort abschließen und danach erneut prüfen.",
+                    "The uninstaller is still running. Please finish it there, then scan again."
+                ),
+            );
         }
         let info = exit_info(exit.code);
         reboot |= info.reboot;

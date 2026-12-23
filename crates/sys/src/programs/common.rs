@@ -5,8 +5,10 @@ use std::fs;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
+use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use omni_core::{Cancel, Text, t};
 use sha2::{Digest, Sha256};
@@ -20,7 +22,7 @@ use windows::Win32::Security::{
     SecurityImpersonation, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY,
     TokenElevation, TokenPrimary,
 };
-use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     IPersistFile, STGM_READ,
@@ -425,11 +427,55 @@ pub(crate) fn run_as_shell_user(exe: &Path, args: &str, timeout: Duration) -> io
     }
 }
 
-/// Runs a program directly (same rights as this process). Never cancelled: killing a vendor
-/// uninstaller half way leaves a broken installation.
+/// Runs a program directly (same rights as this process). Never cancelled and never killed:
+/// stopping a vendor uninstaller half way leaves a broken installation. After `timeout` only the
+/// waiting ends, so it gets no pipes that would break when this process stops listening.
 pub(crate) fn run_direct(exe: &Path, args: &[&str], timeout: Duration) -> io::Result<Exit> {
-    let out = crate::proc::run(exe, args, timeout, &Cancel::default(), |_| {})?;
-    Ok(Exit { code: out.code, timed_out: out.timed_out })
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if !exe.is_absolute() {
+        return Err(io::Error::other("program path must be absolute"));
+    }
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Exit { code: status.code().unwrap_or(-1), timed_out: false });
+        }
+        if started.elapsed() >= timeout {
+            return Ok(Exit { code: -999, timed_out: true });
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Existing local files a command line names: the program and absolute paths among its arguments
+/// (rundll32, script hosts and launchers carry the real target there).
+pub(crate) fn command_files(command: &str) -> Vec<PathBuf> {
+    let command = command.trim();
+    let (exe, args) = split_command(command.strip_prefix(r"\??\").unwrap_or(command));
+    std::iter::once(exe)
+        .chain(split_args(&args))
+        .filter_map(|p| normalize(&p))
+        .filter(|p| !p.to_string_lossy().starts_with(r"\\") && p.is_file())
+        .collect()
+}
+
+/// The reparse tag of `path` itself; `None` for ordinary files and folders.
+pub(crate) fn reparse_tag(path: &Path) -> Option<u32> {
+    let name = wide(path);
+    let mut data = WIN32_FIND_DATAW::default();
+    // SAFETY: NUL terminated path, valid out structure; the search handle is closed.
+    unsafe {
+        let search = FindFirstFileW(PCWSTR(name.as_ptr()), &mut data).ok()?;
+        let _ = FindClose(search);
+    }
+    (data.dwFileAttributes & REPARSE != 0).then_some(data.dwReserved0)
 }
 
 /// Target and arguments of a shortcut; `None` when it has no plain file target.
@@ -582,6 +628,31 @@ mod tests {
         assert_eq!(split("").0, "");
         assert_eq!(split_args(r#"/S "/D=C:\a b" x"#), ["/S", r"/D=C:\a b", "x"]);
         assert!(split_args(" ").is_empty());
+    }
+
+    #[test]
+    fn a_timeout_leaves_the_program_running() {
+        let s = testutil::Sandbox::new("wait");
+        let marker = s.dir.join("done.txt");
+        let line = format!("ping -n 3 127.0.0.1 >nul & echo x>{}", marker.display());
+        let cmd = paths::tool("cmd.exe");
+        let exit = run_direct(&cmd, &["/d", "/c", &line], Duration::from_millis(200)).unwrap();
+        assert!(exit.timed_out && !marker.exists());
+        let end = Instant::now() + Duration::from_secs(20);
+        while !marker.exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(marker.exists(), "the program was stopped");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    #[test]
+    fn files_named_by_a_command() {
+        let ping = paths::tool("ping.exe");
+        let host = paths::tool("rundll32.exe");
+        let line = format!("\"{}\" \"{}\" C:\\missing\\x.dll", host.display(), ping.display());
+        assert_eq!(command_files(&line), [host, ping]);
+        assert!(command_files("MsiExec.exe /X{0}").is_empty());
     }
 
     #[test]

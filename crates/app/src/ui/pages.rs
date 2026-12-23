@@ -2,17 +2,43 @@
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use egui_phosphor::regular as icon;
 use omni_core::job::Job;
-use omni_core::settings::{Accent, Frequency, ThemeChoice};
+use omni_core::settings::{Accent, Frequency, NEVER_UNATTENDED, ThemeChoice};
 use omni_core::util::{format_bytes, valid_time};
-use omni_core::{Action, Lang, Module, Report, Severity, Source};
+use omni_core::{Action, Item, Lang, Module, Report, Severity, Source, Status};
+
+use omni_sys::system::Disk;
 
 use super::theme::{Palette, accent_colors, semi};
 use super::{App, Confirm, ModuleState, SCAN_MODULES, status_label, tr, widgets};
 
+fn with_status(report: &Report, wanted: &[Status]) -> usize {
+    report.outcomes.iter().filter(|o| wanted.contains(&o.status)).count()
+}
+
+/// Only a report in which everything asked for happened is good news.
+pub fn report_severity(report: &Report) -> Severity {
+    if report.failed() > 0 {
+        Severity::Critical
+    } else if report.reboot_required() || with_status(report, &[Status::Skipped, Status::Cancelled]) > 0 {
+        Severity::Warn
+    } else if with_status(report, &[Status::Planned]) > 0 {
+        Severity::Neutral
+    } else {
+        Severity::Good
+    }
+}
+
 pub fn summary(lang: Lang, report: &Report) -> String {
-    let done = report.outcomes.len() - report.failed();
-    let failed = report.failed();
-    let mut s = if lang == Lang::De { format!("{done} ok, {failed} Fehler") } else { format!("{done} ok, {failed} failed") };
+    let de = lang == Lang::De;
+    let parts = [
+        (with_status(report, &[Status::Done, Status::DoneRebootRequired]), "ok"),
+        (with_status(report, &[Status::Planned]), if de { "geplant" } else { "planned" }),
+        (with_status(report, &[Status::Skipped]), if de { "übersprungen" } else { "skipped" }),
+        (with_status(report, &[Status::Cancelled]), if de { "abgebrochen" } else { "cancelled" }),
+        (report.failed(), if de { "Fehler" } else { "failed" }),
+    ];
+    let shown: Vec<String> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, label)| format!("{n} {label}")).collect();
+    let mut s = if shown.is_empty() { "0 ok".to_string() } else { shown.join(", ") };
     if report.bytes_freed() > 0 {
         s = format!("{s} · {}", format_bytes(report.bytes_freed(), lang));
     }
@@ -97,13 +123,37 @@ fn metric(ui: &mut Ui, p: &Palette, label: &str, value: String, note: String, se
     });
 }
 
+/// The disk Windows is on; it need not be the first one.
+fn system_disk<'a>(disks: &'a [Disk], windows: &std::path::Path) -> Option<&'a Disk> {
+    let windows = windows.to_string_lossy();
+    disks.iter().find(|d| windows.get(..2).is_some_and(|drive| d.name.eq_ignore_ascii_case(drive)))
+}
+
+/// Id and label of what the schedule may clean: the offered categories plus every stored id, so
+/// that one missing from the scan can still be taken out.
+fn schedule_choices(offered: &[Item], stored: &[String], lang: Lang) -> Vec<(String, String)> {
+    let missing = if lang == Lang::De { "zurzeit nicht vorhanden" } else { "currently not present" };
+    let mut out: Vec<(String, String)> = offered
+        .iter()
+        .filter(|i| !NEVER_UNATTENDED.contains(&i.id.as_str()))
+        .map(|i| (i.id.clone(), i.title.get(lang).to_string()))
+        .collect();
+    for id in stored {
+        if !out.iter().any(|(known, _)| known == id) {
+            let label = if offered.is_empty() { id.clone() } else { format!("{id} ({missing})") };
+            out.push((id.clone(), label));
+        }
+    }
+    out
+}
+
 fn metrics_row(app: &App, ui: &mut Ui, p: &Palette) {
     let lang = app.lang;
     let Some(now) = app.metrics.last() else { return };
     let cpu: Vec<f32> = app.metrics.iter().map(|m| m.cpu).collect();
     let mem: Vec<f32> = app.metrics.iter().map(|m| if m.mem_total > 0 { m.mem_used as f32 / m.mem_total as f32 } else { 0.0 }).collect();
     let net: Vec<f32> = app.metrics.iter().map(|m| (m.net_down + m.net_up) as f32).collect();
-    let system_disk = now.disks.first();
+    let system_disk = system_disk(&now.disks, &omni_sys::paths::windows_dir());
     ui.columns(4, |c| {
         metric(&mut c[0], p, "CPU", format!("{:.0} %", now.cpu), format!("{} {}", now.processes, tr!(app, "Prozesse", "processes")), &cpu, 100.0);
         metric(
@@ -269,9 +319,12 @@ pub fn history(app: &mut App, ui: &mut Ui, p: &Palette) {
                 if !needle.is_empty() && !entry_text(app, e).to_lowercase().contains(&needle) {
                     continue;
                 }
-                let failed = e.report.failed() > 0;
+                let severity = report_severity(&e.report);
                 let text = format!("{}\n{}", e.title.get(lang), e.when);
-                let text = RichText::new(text).color(if failed { p.crit } else { p.ink });
+                let text = RichText::new(text).color(match severity {
+                    Severity::Critical | Severity::Warn => p.severity(severity).0,
+                    _ => p.ink,
+                });
                 if ui.selectable_label(app.history_index == i, text).clicked() {
                     app.history_index = i;
                 }
@@ -433,22 +486,30 @@ pub fn settings(app: &mut App, ui: &mut Ui, p: &Palette) {
                 ui.checkbox(&mut s.install_updates, tr!(app, "Updates installieren", "Install updates"));
                 ui.checkbox(&mut s.wake, tr!(app, "PC dafür aufwecken", "Wake the PC for it"));
                 ui.label(tr!(app, "Dabei bereinigen:", "Also clean:"));
-                if let Some(items) = app.modules.get(&Module::Cleanup).and_then(|m| m.result.as_ref()) {
-                    ui.horizontal_wrapped(|ui| {
-                        for item in &items.items {
-                            let mut on = s.cleanup.contains(&item.id);
-                            if ui.checkbox(&mut on, item.title.get(app.lang)).changed() {
-                                s.cleanup.retain(|x| x != &item.id);
-                                if on {
-                                    s.cleanup.push(item.id.clone());
-                                }
+                let scanned = app.modules.get(&Module::Cleanup).and_then(|m| m.result.as_ref());
+                let offered = scanned.map_or(&[][..], |r| &r.items);
+                ui.horizontal_wrapped(|ui| {
+                    for (id, label) in schedule_choices(offered, &s.cleanup, app.lang) {
+                        let mut on = s.cleanup.contains(&id);
+                        if ui.checkbox(&mut on, label).changed() {
+                            s.cleanup.retain(|x| *x != id);
+                            if on {
+                                s.cleanup.push(id);
                             }
                         }
-                    });
-                } else if ui.button(tr!(app, "Kategorien laden", "Load categories")).clicked() {
+                    }
+                });
+                widgets::quiet(ui, p, tr!(app, "Papierkorb und Windows.old werden nie unbeaufsichtigt gelöscht.", "The recycle bin and Windows.old are never deleted unattended."));
+                if scanned.is_none() && ui.button(tr!(app, "Kategorien laden", "Load categories")).clicked() {
                     app.scan(Module::Cleanup);
                 }
             }
+        });
+        section(ui, p, tr!(app, "Verlauf", "History"), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr!(app, "Einträge aufbewahren", "Keep entries for"));
+                ui.add(egui::DragValue::new(&mut machine.log_retention_days).range(7..=3650).suffix(tr!(app, " Tage", " days")));
+            });
         });
         if !app.machine.excluded.is_empty() {
             section(ui, p, tr!(app, "Ausgeschlossene Updates", "Excluded updates"), |ui| {
@@ -490,4 +551,49 @@ pub fn settings(app: &mut App, ui: &mut Ui, p: &Palette) {
         // Machine settings need administrator rights: change locally, save explicitly.
         app.machine = machine;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omni_core::Text;
+
+    fn report(states: &[Status]) -> Report {
+        let mut r = Report::default();
+        states.iter().for_each(|s| r.push(Text::raw("x"), *s, Text::default()));
+        r
+    }
+
+    #[test]
+    fn skipped_cancelled_and_planned_are_not_ok() {
+        use Status::{Cancelled, Done, Failed, Planned, Skipped};
+        let r = report(&[Done, Skipped, Cancelled, Planned, Failed]);
+        assert_eq!(summary(Lang::De, &r), "1 ok, 1 geplant, 1 übersprungen, 1 abgebrochen, 1 Fehler");
+        assert_eq!(report_severity(&r), Severity::Critical);
+        assert_eq!(summary(Lang::En, &report(&[Skipped])), "1 skipped");
+        assert_eq!(report_severity(&report(&[Done, Skipped])), Severity::Warn);
+        assert_eq!(report_severity(&report(&[Cancelled])), Severity::Warn);
+        assert_eq!(report_severity(&report(&[Planned])), Severity::Neutral);
+        assert_eq!(report_severity(&report(&[Done])), Severity::Good);
+    }
+
+    #[test]
+    fn system_disk_is_the_one_with_windows() {
+        let disk = |name: &str| Disk { name: name.into(), total: 1, free: 0 };
+        let disks = [disk("C:"), disk("E:")];
+        let find = |p: &str| system_disk(&disks, std::path::Path::new(p)).map(|d| d.name.as_str());
+        assert_eq!(find(r"e:\Windows"), Some("E:"));
+        assert_eq!(find(r"X:\Windows"), None);
+    }
+
+    #[test]
+    fn stored_schedule_ids_stay_visible() {
+        let item = |id: &str| Item { id: id.into(), title: Text::raw(id.to_uppercase()), ..Item::default() };
+        let ids = |offered: &[Item], stored: &[&str]| -> Vec<String> {
+            let stored: Vec<String> = stored.iter().map(|s| s.to_string()).collect();
+            schedule_choices(offered, &stored, Lang::En).into_iter().map(|c| c.0).collect()
+        };
+        assert_eq!(ids(&[item("a"), item("windows-old"), item("recycle-bin")], &["a", "gone"]), ["a", "gone"]);
+        assert_eq!(ids(&[], &["gone"]), ["gone"]);
+    }
 }

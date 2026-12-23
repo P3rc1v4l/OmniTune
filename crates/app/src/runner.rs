@@ -13,10 +13,12 @@ use crate::exec;
 use crate::ipc::{self, ToUi, ToWorker, Worker};
 
 pub enum Msg {
-    Scanned { module: Module, result: ScanResult },
+    /// `generation` as passed to [`Runner::scan`]; an older one is outdated.
+    Scanned { module: Module, generation: u64, result: ScanResult },
     Leftovers { app_id: String, result: ScanResult },
     Event { seq: u64, event: Event },
-    Done { seq: u64, output: JobOutput },
+    /// `not_started`: there is no administrator process (UAC declined), nothing was done.
+    Done { seq: u64, output: JobOutput, not_started: bool },
 }
 
 enum Cmd {
@@ -81,11 +83,15 @@ impl Runner {
         self.rx.try_iter().collect()
     }
 
-    pub fn scan(&self, module: Module) {
+    pub fn elevated(&self) -> bool {
+        self.elevated
+    }
+
+    pub fn scan(&self, module: Module, generation: u64) {
         let sink = self.sink.clone();
         std::thread::spawn(move || {
             let result = guarded(|| dispatch::scan(module, &Ctx::silent()));
-            sink.send(Msg::Scanned { module, result });
+            sink.send(Msg::Scanned { module, generation, result });
         });
     }
 
@@ -118,7 +124,7 @@ impl Runner {
                 let output = exec::execute(&job, dry_run, cancel, move |event| {
                     events.send(Msg::Event { seq, event });
                 });
-                sink.send(Msg::Done { seq, output });
+                sink.send(Msg::Done { seq, output, not_started: false });
             });
         }
         seq
@@ -135,10 +141,10 @@ impl Runner {
     }
 }
 
-fn failed(seq: u64, job_title: omni_core::Text, why: omni_core::Text) -> Msg {
+fn failed(seq: u64, job_title: omni_core::Text, why: omni_core::Text, not_started: bool) -> Msg {
     let mut output = JobOutput::default();
     output.report.push(job_title, Status::Failed, why);
-    Msg::Done { seq, output }
+    Msg::Done { seq, output, not_started }
 }
 
 fn worker_thread(sink: Sink) -> Sender<Cmd> {
@@ -166,7 +172,7 @@ fn worker_thread(sink: Sink) -> Sender<Cmd> {
                         worker = match ipc::spawn_worker() {
                             Ok(w) => Some(w),
                             Err(why) => {
-                                sink.send(failed(seq, title, why));
+                                sink.send(failed(seq, title, why, true));
                                 continue;
                             }
                         };
@@ -176,7 +182,7 @@ fn worker_thread(sink: Sink) -> Sender<Cmd> {
                         active = Some((seq, title));
                     } else {
                         worker = None;
-                        sink.send(failed(seq, title, t!("Verbindung verloren.", "Connection lost.")));
+                        sink.send(failed(seq, title, t!("Verbindung verloren.", "Connection lost."), false));
                     }
                 }
                 Some(Cmd::Cancel) => {
@@ -195,7 +201,7 @@ fn worker_thread(sink: Sink) -> Sender<Cmd> {
                             ToUi::Event { seq, event } => sink.send(Msg::Event { seq, event }),
                             ToUi::Done { seq, output } => {
                                 active = None;
-                                sink.send(Msg::Done { seq, output });
+                                sink.send(Msg::Done { seq, output, not_started: false });
                             }
                         }
                     }
@@ -206,7 +212,7 @@ fn worker_thread(sink: Sink) -> Sender<Cmd> {
                 && let Some((seq, title)) = active.take()
             {
                 worker = None;
-                sink.send(failed(seq, title, t!("Administrator-Prozess wurde beendet.", "Administrator process ended.")));
+                sink.send(failed(seq, title, t!("Administrator-Prozess wurde beendet.", "Administrator process ended."), false));
             }
             std::thread::sleep(Duration::from_millis(40));
         }
