@@ -111,3 +111,51 @@ fn snapshots() {
         }
     }
 }
+
+/// Real read only scans of this machine, rendered to pictures. Run on request:
+/// `OMNI_SNAPSHOT_DIR=... cargo test -p omni-app live_pages -- --ignored --nocapture`
+#[test]
+#[ignore = "scans the machine it runs on"]
+fn live_pages() {
+    let Ok(dir) = std::env::var("OMNI_SNAPSHOT_DIR") else { return };
+    let results: Vec<(Module, ScanResult)> = SCAN_MODULES
+        .into_iter()
+        .map(|m| {
+            let started = std::time::Instant::now();
+            let r = omni_sys::dispatch::scan(m, &omni_core::Ctx::silent());
+            println!("{m:?}: {} items in {:?}", r.items.len(), started.elapsed());
+            for (s, n) in &r.notes {
+                println!("    {s:?}: {}", n.de);
+            }
+            (m, r)
+        })
+        .collect();
+    for page in PAGES {
+        let mut app: Option<App> = None;
+        let results = results.clone();
+        let mut h = Harness::builder()
+            .with_size(eframe::egui::vec2(1240.0, 780.0))
+            .with_accessibility_check(false)
+            .wgpu()
+            .build_ui(move |ui| match app.as_mut() {
+                None => {
+                    theme::fonts(ui.ctx());
+                    let mut a = App::new(ui.ctx());
+                    a.lang = Lang::De;
+                    a.page = page;
+                    for (m, r) in &results {
+                        let state = a.state(*m);
+                        state.selected = r.items.iter().filter(|i| i.preselect && i.selectable).map(|i| i.id.clone()).collect();
+                        state.focused = (*m == Module::Optimize).then(|| r.items.first().map(|i| i.id.clone())).flatten();
+                        state.result = Some(r.clone());
+                    }
+                    app = Some(a);
+                }
+                Some(a) => a.draw(ui),
+            });
+        h.run_steps(4);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        h.run_steps(2);
+        h.render().expect("render").save(format!("{dir}/live-{page:?}.png")).expect("save");
+    }
+}
