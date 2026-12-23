@@ -65,4 +65,9 @@ features = [
     "Win32_System_Time",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "ApplicationModel",
+    "ApplicationModel_Core",
+    "Foundation_Collections",
+    "Management_Deployment",
+    "Storage_Search",
 ]
