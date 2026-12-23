@@ -123,3 +123,15 @@ pub fn system_language() -> omni_core::Lang {
     let id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
     if id & 0x3ff == 0x07 { omni_core::Lang::De } else { omni_core::Lang::En }
 }
+
+/// A full screen game, video or presentation is running: unattended work has to wait.
+pub fn user_is_busy() -> bool {
+    use windows::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        SHQueryUserNotificationState,
+    };
+    // SAFETY: no arguments, returns a state value.
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|state| {
+        [QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE].contains(&state)
+    })
+}

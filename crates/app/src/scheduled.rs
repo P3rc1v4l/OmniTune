@@ -23,14 +23,21 @@ pub fn run(dry_run: bool) -> i32 {
     }
     let settings = store::machine_settings();
     history::prune(settings.log_retention_days);
-    if on_low_battery(settings.min_battery_percent) {
+    let title = t!("Geplante Wartung", "Scheduled maintenance");
+    let postpone = if on_low_battery(settings.min_battery_percent) {
+        Some(t!("Akkustand zu niedrig.", "Battery too low."))
+    } else if store::user_is_busy() {
+        Some(t!(
+            "Ein Vollbildprogramm läuft (Spiel, Video oder Präsentation).",
+            "A full screen program is running (game, video or presentation)."
+        ))
+    } else {
+        None
+    };
+    if let Some(why) = postpone {
         let mut report = omni_core::Report::default();
-        report.push(
-            t!("Geplante Wartung", "Scheduled maintenance"),
-            Status::Skipped,
-            t!("Akkustand zu niedrig.", "Battery too low."),
-        );
-        let _ = history::record(true, Module::Overview, t!("Geplante Wartung", "Scheduled maintenance"), dry_run, report, Vec::new());
+        report.push(title.clone(), Status::Skipped, why);
+        let _ = history::record(true, Module::Overview, title, dry_run, report, Vec::new());
         return 0;
     }
     let cancel = Cancel::default();
