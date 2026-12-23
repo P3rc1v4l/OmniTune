@@ -18,6 +18,11 @@ if (-not (Select-String -LiteralPath (Join-Path $root 'Cargo.toml') -Pattern "^v
 }
 if (-not (Test-Path -LiteralPath $Exe)) { throw "Missing $Exe (cargo build --release)" }
 
+# A fresh Windows has no Visual C++ runtime: the program must not depend on it.
+if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Exe)) -match 'vcruntime\d+\.dll') {
+    throw "$Exe needs the Visual C++ runtime (build with +crt-static)"
+}
+
 $stage = Join-Path $OutDir 'stage'
 Remove-Item -LiteralPath $OutDir -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path (Join-Path $stage 'src') -Force | Out-Null
