@@ -8,7 +8,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::UpdateAgent::{
     IUpdate, IUpdate3, IUpdateCollection, IUpdateServiceManager2, IUpdateSession,
-    IWindowsDriverUpdate, UpdateCollection, UpdateServiceManager, UpdateSession, orcSucceeded,
+    IWindowsDriverUpdate, IWindowsDriverUpdate3, UpdateCollection, UpdateServiceManager, UpdateSession, orcSucceeded,
     orcSucceededWithErrors, ssOthers, utDriver,
 };
 use windows::core::{BSTR, Interface};
@@ -126,9 +126,20 @@ fn describe(update: &IUpdate) -> windows::core::Result<Info> {
             user_input: update
                 .InstallationBehavior()
                 .is_ok_and(|b| yes(b.CanRequestUserInput())),
-            browse_only: update.cast::<IUpdate3>().is_ok_and(|u| yes(u.BrowseOnly())),
             ..Info::default()
         };
+        // Drivers expose BrowseOnly on their own interface chain. Unknown counts as optional
+        // for them, so that nothing gets preselected by accident.
+        let browse_only = if info.driver {
+            update
+                .cast::<IWindowsDriverUpdate3>()
+                .and_then(|u| u.BrowseOnly())
+                .or_else(|_| update.cast::<IUpdate3>().and_then(|u| u.BrowseOnly()))
+                .map_or(true, |b| b.as_bool())
+        } else {
+            update.cast::<IUpdate3>().is_ok_and(|u| yes(u.BrowseOnly()))
+        };
+        info.browse_only = browse_only;
         if let Ok(ids) = update.KBArticleIDs()
             && ids.Count().unwrap_or(0) > 0
         {
@@ -341,10 +352,7 @@ pub(super) fn apply(run: &mut Run<'_>, ids: &[String]) {
     let (session, found) = match found {
         Ok(found) => found,
         Err(e) => {
-            let e = failed(e);
-            for id in ids {
-                run.finish(Text::raw(id.as_str()), Status::Failed, e.clone());
-            }
+            run.fail_all(ids, Status::Failed, failed(e));
             return;
         }
     };

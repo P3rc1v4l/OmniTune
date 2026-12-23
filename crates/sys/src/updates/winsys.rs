@@ -13,8 +13,11 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows::Win32::System::Restore::{
-    BEGIN_SYSTEM_CHANGE, MODIFY_SETTINGS, RESTOREPOINTINFOW, SRSetRestorePointW, STATEMGRSTATUS,
+    BEGIN_SYSTEM_CHANGE, END_SYSTEM_CHANGE, MODIFY_SETTINGS, RESTOREPOINTINFOW, STATEMGRSTATUS,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -22,7 +25,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
 use crate::{paths, store};
@@ -108,33 +111,55 @@ impl RunLock {
     }
 }
 
+type SetRestorePoint =
+    unsafe extern "system" fn(*const RESTOREPOINTINFOW, *mut STATEMGRSTATUS) -> BOOL;
+
+/// SrClient.dll is missing on Windows Server, so it is loaded only when needed.
+fn set_restore_point_function() -> Option<SetRestorePoint> {
+    // SAFETY: loaded from System32 only; the export has the documented signature. The library
+    // stays loaded for the lifetime of the process.
+    unsafe {
+        let library =
+            LoadLibraryExW(w!("SrClient.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        let address = GetProcAddress(library, s!("SRSetRestorePointW"))?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, SetRestorePoint>(address))
+    }
+}
+
 pub fn restore_point() -> Outcome {
     let title = t!("Wiederherstellungspunkt", "Restore point");
-    let mut info = RESTOREPOINTINFOW {
-        dwEventType: BEGIN_SYSTEM_CHANGE,
-        dwRestorePtType: MODIFY_SETTINGS,
-        ..Default::default()
+    let _com = super::wua::Com::init();
+    let Some(set) = set_restore_point_function() else {
+        let message = t!("auf diesem System nicht vorhanden", "not available on this system");
+        return Outcome::new(title, Status::Skipped, message);
     };
     let mut description = [0u16; 256];
     for (to, from) in description.iter_mut().zip("OmniTune".encode_utf16()) {
         *to = from;
     }
-    info.szDescription = description;
+    let mut info = RESTOREPOINTINFOW {
+        dwEventType: BEGIN_SYSTEM_CHANGE,
+        dwRestorePtType: MODIFY_SETTINGS,
+        llSequenceNumber: 0,
+        szDescription: description,
+    };
     let mut status = STATEMGRSTATUS::default();
-    // SAFETY: both structures are valid for the duration of the call.
-    let ok = unsafe { SRSetRestorePointW(&info, &mut status) }.as_bool();
-    if ok {
-        Outcome::new(title, Status::Done, t!("erstellt", "created"))
-    } else {
-        Outcome::new(
-            title,
-            Status::Skipped,
-            t!(
-                "nicht möglich (Computerschutz ausgeschaltet?)",
-                "not possible (system protection switched off?)"
-            ),
-        )
+    // SAFETY: both structures are valid for the duration of the calls.
+    let ok = unsafe { set(&info, &mut status) }.as_bool();
+    if !ok {
+        let code = { status.nStatus }.0;
+        let message = t!(
+            "nicht möglich, Fehler {code} (Computerschutz ausgeschaltet?)",
+            "not possible, error {code} (system protection switched off?)"
+        );
+        return Outcome::new(title, Status::Skipped, message);
     }
+    // Every begin needs its end.
+    info.dwEventType = END_SYSTEM_CHANGE;
+    info.llSequenceNumber = status.llSequenceNumber;
+    // SAFETY: as above.
+    let _ = unsafe { set(&info, &mut status) };
+    Outcome::new(title, Status::Done, t!("erstellt", "created"))
 }
 
 /// True while a fullscreen game, presentation or other fullscreen app is running.

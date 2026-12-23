@@ -174,6 +174,7 @@ fn foreign_item(source: Source, mut item: Item, settings: &MachineSettings) -> I
         item.group = group_of(source);
     }
     let excluded = settings.excluded.contains(&item.id);
+    item.preselect &= !major_jump(&item.from, &item.to);
     finish_item(item, excluded)
 }
 
@@ -316,13 +317,25 @@ impl Run<'_> {
         self.finish(outcome.title, outcome.status, outcome.message);
     }
 
-    /// The id is not offered any more by a fresh query.
+    /// The id is not offered by the fresh query (which a cancel may have cut short).
     pub fn gone(&mut self, id: &str) {
-        self.finish(
-            Text::raw(id),
+        self.fail_all(
+            &[id.to_string()],
             Status::Skipped,
             t!("nicht mehr verfügbar", "no longer available"),
         );
+    }
+
+    /// Ends items that were never started; after a cancel they count as cancelled.
+    pub fn fail_all(&mut self, ids: &[String], status: Status, message: Text) {
+        let (status, message) = if self.ctx.cancelled() {
+            (Status::Cancelled, t!("abgebrochen", "cancelled"))
+        } else {
+            (status, message)
+        };
+        for id in ids {
+            self.finish(Text::raw(id.as_str()), status, message.clone());
+        }
     }
 }
 
@@ -425,6 +438,10 @@ pub fn apply(ctx: &Ctx, ids: &[String], settings: &MachineSettings) -> Report {
         wua::register_microsoft_update(ctx);
     }
     for (source, list) in &selection.groups {
+        if ctx.cancelled() {
+            run.fail_all(list, Status::Cancelled, t!("abgebrochen", "cancelled"));
+            continue;
+        }
         match source {
             Source::Winget => winget::apply(&mut run, list),
             Source::Chocolatey => choco::apply(&mut run, list),
@@ -544,6 +561,18 @@ mod tests {
         for note in &result.notes {
             println!("NOTE {}", note.1.de);
         }
+    }
+
+    #[test]
+    fn missing_items_count_as_cancelled_after_a_cancel() {
+        let (ctx, settings) = (Ctx::silent(), MachineSettings::default());
+        let mut run = Run { ctx: &ctx, settings: &settings, report: Report::default(), total: 2, started: 0 };
+        run.gone("a");
+        ctx.cancel.cancel();
+        run.gone("b");
+        run.fail_all(&["c".to_string()], Status::Failed, Text::raw("x"));
+        let status: Vec<Status> = run.report.outcomes.iter().map(|o| o.status).collect();
+        assert_eq!(status, [Status::Skipped, Status::Cancelled, Status::Cancelled]);
     }
 
     #[test]

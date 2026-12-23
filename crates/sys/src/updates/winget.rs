@@ -57,11 +57,17 @@ fn package_dirs() -> Vec<PathBuf> {
                     .then(|| PathBuf::from(String::from_utf16_lossy(&path[..size as usize - 1])))
             })
             .collect();
-        dirs.sort_by(|a, b| {
-            omni_core::util::compare_versions(&dir_version(b), &dir_version(a))
-        });
+        newest_first(&mut dirs);
         dirs
     }
+}
+
+fn newest_first(dirs: &mut [PathBuf]) {
+    dirs.sort_by(|a, b| omni_core::util::compare_versions(&dir_version(b), &dir_version(a)));
+}
+
+fn app_installer_dir(name: &str) -> bool {
+    name.starts_with("Microsoft.DesktopAppInstaller_") && name.ends_with("__8wekyb3d8bbwe")
 }
 
 /// "1.30.320.0" out of "Microsoft.DesktopAppInstaller_1.30.320.0_x64__8wekyb3d8bbwe".
@@ -77,8 +83,19 @@ fn dir_version(dir: &std::path::Path) -> String {
 /// from PATH or the user's alias folder: this process may be elevated.
 pub fn exe() -> Option<PathBuf> {
     let root = paths::program_files().join("WindowsApps");
-    package_dirs()
-        .into_iter()
+    let mut dirs = package_dirs();
+    // The package query only knows the current user's packages (another admin account, SYSTEM).
+    if dirs.is_empty() {
+        dirs = std::fs::read_dir(&root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_str().is_some_and(app_installer_dir))
+            .map(|e| e.path())
+            .collect();
+        newest_first(&mut dirs);
+    }
+    dirs.into_iter()
         .filter(|dir| dir.starts_with(&root))
         .map(|dir| dir.join("winget.exe"))
         .find(|exe| exe.is_file() && trust::verify_signer(exe, "Microsoft Corporation", false).is_ok())
@@ -476,18 +493,14 @@ pub(super) fn scan(ctx: &Ctx, settings: &MachineSettings) -> Scanned {
 
 pub(super) fn apply(run: &mut Run<'_>, ids: &[String]) {
     let Some(exe) = exe() else {
-        for id in ids {
-            run.finish(Text::raw(id.as_str()), Status::Failed, missing());
-        }
+        run.fail_all(ids, Status::Failed, missing());
         return;
     };
     let include_unknown = run.settings.winget_include_unknown;
     let rows = match upgrades(&exe, include_unknown, &run.ctx.cancel) {
         Ok(rows) => rows,
         Err(e) => {
-            for id in ids {
-                run.finish(Text::raw(id.as_str()), Status::Failed, e.clone());
-            }
+            run.fail_all(ids, Status::Failed, e);
             return;
         }
     };
@@ -679,6 +692,13 @@ mod tests {
         ] {
             assert_eq!(package_priority(id, from, to), expected, "{id} {to}");
         }
+    }
+
+    #[test]
+    fn package_folders() {
+        assert!(app_installer_dir("Microsoft.DesktopAppInstaller_1.30.320.0_x64__8wekyb3d8bbwe"));
+        assert!(!app_installer_dir("Microsoft.DesktopAppInstaller_1.0.0.0_x64__abcdefgh12345"));
+        assert!(!app_installer_dir("Evil.DesktopAppInstaller_1.0_x64__8wekyb3d8bbwe"));
     }
 
     #[test]

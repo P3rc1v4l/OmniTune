@@ -10,14 +10,17 @@ use omni_core::settings::MachineSettings;
 use omni_core::util::compare_versions;
 use omni_core::{Cancel, Ctx, Level, Status, Text, t};
 use regex::Regex;
-use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_GETIDLIST_FILTER_CLASS, CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_ListW,
+    CM_Get_Device_ID_List_SizeW, CR_SUCCESS,
+};
+use windows::core::w;
 use windows_registry::LOCAL_MACHINE;
 
 use super::{Candidate, Priority, Run, Scanned, http, trust, winsys};
 use crate::{paths, proc, store};
 
-const DISPLAY_CLASS: &str =
-    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+const CLASSES: &str = r"SYSTEM\CurrentControlSet\Control\Class";
 const LOOKUP: &str = "https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=";
 
 #[derive(Clone, Debug)]
@@ -43,38 +46,49 @@ fn nvidia_version(windows: &str) -> Option<String> {
     Some(format!("{major}.{}", last.get(3..)?))
 }
 
-/// Names of the display adapters that are present.
-fn present_adapters() -> Vec<String> {
-    let mut names = Vec::new();
-    for index in 0..32 {
-        let mut device =
-            DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-        // SAFETY: cb is set, the structure is written by the call.
-        if !unsafe { EnumDisplayDevicesW(None, index, &mut device, 0) }.as_bool() {
-            break;
+/// Instance ids of the present display devices, including render only GPUs of hybrid laptops.
+fn present_display_devices() -> Vec<String> {
+    let filter = w!("{4d36e968-e325-11ce-bfc1-08002be10318}");
+    let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+    let mut length = 0u32;
+    // SAFETY: the list buffer has the size reported by the first call.
+    let list = unsafe {
+        if CM_Get_Device_ID_List_SizeW(&mut length, filter, flags) != CR_SUCCESS {
+            return Vec::new();
         }
-        let len = device.DeviceString.iter().position(|c| *c == 0).unwrap_or(0);
-        names.push(String::from_utf16_lossy(&device.DeviceString[..len]));
-    }
-    names
+        let mut list = vec![0u16; length as usize];
+        if CM_Get_Device_ID_ListW(filter, &mut list, flags) != CR_SUCCESS {
+            return Vec::new();
+        }
+        list
+    };
+    list.split(|c| *c == 0)
+        .filter(|id| !id.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
+}
+
+fn is_nvidia_device(instance: &str) -> bool {
+    instance.to_ascii_uppercase().starts_with(r"PCI\VEN_10DE")
 }
 
 fn gpu() -> Option<Gpu> {
-    let class = LOCAL_MACHINE.open(DISPLAY_CLASS).ok()?;
-    let present = present_adapters();
-    class
-        .keys()
-        .ok()?
-        .filter_map(|n| class.open(n).ok())
-        .filter(|k| winsys::value(k, "MatchingDeviceId").to_lowercase().contains("ven_10de"))
-        .filter_map(|k| {
-            Some(Gpu {
-                name: winsys::value(&k, "DriverDesc"),
-                version: nvidia_version(&winsys::value(&k, "DriverVersion"))?,
-                inf: winsys::value(&k, "InfPath"),
-            })
+    present_display_devices().iter().filter(|id| is_nvidia_device(id)).find_map(|id| {
+        // "{class guid}\0001": the driver key of exactly this device.
+        let driver = winsys::machine_value(
+            &format!(r"SYSTEM\CurrentControlSet\Enum\{id}"),
+            "Driver",
+        );
+        if driver.is_empty() {
+            return None;
+        }
+        let key = LOCAL_MACHINE.open(format!(r"{CLASSES}\{driver}")).ok()?;
+        Some(Gpu {
+            name: winsys::value(&key, "DriverDesc"),
+            version: nvidia_version(&winsys::value(&key, "DriverVersion"))?,
+            inf: winsys::value(&key, "InfPath"),
         })
-        .find(|g| present.contains(&g.name))
+    })
 }
 
 /// (ParentID, Name, Value) of a lookup table.
@@ -388,6 +402,12 @@ mod tests {
         assert_eq!(parse_driver(ok).unwrap().version, "621.01");
         assert!(parse_driver(&ok.replace("621.01", "..\\\\x")).is_err());
         assert!(parse_driver("{}").is_err());
+    }
+
+    #[test]
+    fn nvidia_devices() {
+        assert!(is_nvidia_device(r"PCI\VEN_10DE&DEV_2C05&SUBSYS_1\4&2"));
+        assert!(!is_nvidia_device(r"PCI\VEN_1002&DEV_73BF\4&2"));
     }
 
     #[test]

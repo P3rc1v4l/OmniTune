@@ -21,6 +21,7 @@ workspace = true
 features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_System_RemoteDesktop",
+    "Win32_System_LibraryLoader",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Security",

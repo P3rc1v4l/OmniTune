@@ -88,9 +88,7 @@ pub(super) fn apply(run: &mut Run<'_>, ids: &[String]) {
     let (exe, list) = match list {
         Ok(found) => found,
         Err(e) => {
-            for id in ids {
-                run.finish(Text::raw(id.as_str()), Status::Failed, e.clone());
-            }
+            run.fail_all(ids, Status::Failed, e);
             return;
         }
     };
