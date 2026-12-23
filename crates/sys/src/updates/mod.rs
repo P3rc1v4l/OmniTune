@@ -422,13 +422,6 @@ pub fn apply(ctx: &Ctx, ids: &[String], settings: &MachineSettings) -> Report {
         all(&mut run, Status::Skipped, problem);
         return run.report;
     }
-    let _lock = match winsys::RunLock::acquire() {
-        Ok(lock) => lock,
-        Err(e) => {
-            all(&mut run, Status::Skipped, e);
-            return run.report;
-        }
-    };
     if settings.restore_point {
         ctx.progress(None, t!("Wiederherstellungspunkt wird erstellt", "Creating restore point"));
         let outcome = winsys::restore_point();

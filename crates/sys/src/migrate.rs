@@ -184,8 +184,10 @@ pub fn run(legacy: &Path, machine: &Path, user: &Path) -> std::io::Result<()> {
         if !machine.join("machine.json").exists() {
             store::write_json(&machine.join("machine.json"), &m)?;
         }
-        if !user.join("settings.json").exists() {
-            store::write_json(&user.join("settings.json"), &u)?;
+        // Runs elevated: never write through a link a user put in place of their own folder.
+        let settings_file = user.join("settings.json");
+        if !settings_file.exists() && !crate::programs::common::reparse_in_chain(user) {
+            store::write_json(&settings_file, &u)?;
         }
     }
     for e in fs::read_dir(legacy.join("reports")).into_iter().flatten().flatten() {

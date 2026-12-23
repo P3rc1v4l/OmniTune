@@ -1,7 +1,5 @@
 //! Pre-flight checks, run lock, restore point, registry helpers, running processes.
-use std::fs::{File, OpenOptions};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,7 +26,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
-use crate::{paths, store};
+use crate::paths;
 
 /// Battery percentage that blocks the run, if any.
 fn battery_blocks(on_ac: u8, percent: u8, minimum: u8) -> Option<u8> {
@@ -81,34 +79,6 @@ pub fn preflight(ctx: &Ctx, settings: &MachineSettings) -> Option<Text> {
         );
     }
     None
-}
-
-/// Held while updates are installed. A lock file in the admin only folder: normal users cannot
-/// hold it, and Windows releases it when the process dies.
-pub struct RunLock(#[allow(dead_code)] File);
-
-impl RunLock {
-    pub fn acquire() -> Result<Self, Text> {
-        let dir = paths::machine_data();
-        let failed = |e: std::io::Error| {
-            t!("Datenordner nicht nutzbar: {e}", "Data folder cannot be used: {e}")
-        };
-        store::harden(&dir).map_err(failed)?;
-        match OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(dir.join("run.lock"))
-        {
-            Ok(f) => Ok(Self(f)),
-            // 32 = sharing violation, 33 = lock violation
-            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => {
-                Err(t!("ein anderer Update-Lauf ist aktiv", "another update run is active"))
-            }
-            Err(e) => Err(failed(e)),
-        }
-    }
 }
 
 type SetRestorePoint =

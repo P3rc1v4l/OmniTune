@@ -24,8 +24,8 @@ Copy-Item $Zip (Join-Path $stage 'UpdateCenter.zip')
 # IExpress cannot keep folders, so the EXE carries the ZIP and unpacks it itself.
 @'
 @echo off
-set "UCDIR=%TEMP%\OmniTuneSetup"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath $env:UCDIR -Recurse -Force -ErrorAction SilentlyContinue; Expand-Archive -LiteralPath '%~dp0UpdateCenter.zip' -DestinationPath $env:UCDIR -Force; Get-ChildItem $env:UCDIR -Recurse -File | Unblock-File; & (Join-Path $env:UCDIR 'Install.ps1')"
+set "UCDIR=%TEMP%\OmniTuneSetup-%RANDOM%%RANDOM%%RANDOM%"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath $env:UCDIR -Recurse -Force -ErrorAction SilentlyContinue; Expand-Archive -LiteralPath '%~dp0UpdateCenter.zip' -DestinationPath $env:UCDIR -Force; Get-ChildItem $env:UCDIR -Recurse -File | Unblock-File; & (Join-Path $env:UCDIR 'Install.ps1')"
 '@ | Set-Content (Join-Path $stage 'setup.cmd') -Encoding ASCII
 
 $final = Join-Path (Resolve-Path $OutDir) "OmniTune-Setup-v$version.exe"

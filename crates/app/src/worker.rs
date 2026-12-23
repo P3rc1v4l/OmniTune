@@ -1,6 +1,6 @@
 //! Elevated side: receives typed jobs, runs one at a time, streams events back.
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use omni_core::Cancel;
 use omni_core::job::Job;
@@ -8,13 +8,15 @@ use omni_core::job::Job;
 use crate::exec;
 use crate::ipc::{self, ToUi, ToWorker};
 
+const IDLE_LIMIT: Duration = Duration::from_secs(20 * 60);
+
 /// Jobs carrying a file path are never accepted from the pipe.
 pub fn accepted(job: &Job) -> bool {
     !matches!(job, Job::AddStartup { .. })
 }
 
 pub fn run(pipe_name: &str) -> i32 {
-    if !omni_sys::store::is_elevated() {
+    if !omni_sys::store::is_elevated() || !omni_sys::store::is_installed_copy() {
         return 3;
     }
     let Ok(mut pipe) = ipc::connect(pipe_name) else {
@@ -23,6 +25,7 @@ pub fn run(pipe_name: &str) -> i32 {
     let (out_tx, out_rx) = mpsc::channel::<ToUi>();
     let cancel = Cancel::default();
     let mut current: Option<std::thread::JoinHandle<()>> = None;
+    let mut idle_since = Instant::now();
     loop {
         while let Ok(msg) = out_rx.try_recv() {
             if pipe.send(&msg).is_err() {
@@ -31,6 +34,12 @@ pub fn run(pipe_name: &str) -> i32 {
             }
         }
         let busy = current.as_ref().is_some_and(|t| !t.is_finished());
+        // An elevated process does not wait around forever; the window starts a new one.
+        if busy {
+            idle_since = Instant::now();
+        } else if idle_since.elapsed() > IDLE_LIMIT {
+            return 0;
+        }
         match pipe.poll::<ToWorker>() {
             Ok(messages) => {
                 for msg in messages {

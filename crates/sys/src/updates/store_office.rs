@@ -12,7 +12,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
 use windows::Win32::System::Wmi::{
-    IWbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_WBEM_COMPLETE, WBEM_INFINITE,
+    IWbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_WBEM_COMPLETE,
     WbemLocator,
 };
 use windows::core::{BSTR, w};
@@ -70,7 +70,7 @@ fn trigger_store_scan() -> windows::core::Result<bool> {
         )?;
         let mut row = [None];
         let mut returned = 0;
-        instances.Next(WBEM_INFINITE, &mut row, &mut returned).ok()?;
+        instances.Next(60_000, &mut row, &mut returned).ok()?;
         let Some(instance) = row[0].take() else { return Ok(false) };
         let mut path = VARIANT::default();
         instance.Get(w!("__PATH"), 0, &mut path, None, None)?;

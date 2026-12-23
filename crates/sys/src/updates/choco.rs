@@ -8,6 +8,7 @@ use omni_core::util::valid_package_id;
 use omni_core::{Cancel, Ctx, Status, Text, t};
 
 use super::{Candidate, Run, Scanned, trust, winget};
+use crate::programs::common;
 use crate::{paths, proc};
 
 struct Package {
@@ -42,12 +43,23 @@ fn exe() -> Result<Option<PathBuf>, Text> {
     if !exe.is_file() {
         return Ok(None);
     }
-    if [&root, &root.join("bin"), &exe].iter().all(|p| trust::admin_owned(p)) {
+    // choco also loads settings, scripts and packages from the folders next to it.
+    let protected_folders = ["config", "helpers", "extensions", "lib"]
+        .iter()
+        .map(|d| root.join(d))
+        .filter(|d| d.exists())
+        .all(|d| !common::writable_by_users(&d));
+    let shim = root.join("choco.exe");
+    if [&root, &root.join("bin"), &exe].iter().all(|p| trust::admin_owned(p))
+        && !common::user_writable(&exe)
+        && (!shim.is_file() || !common::user_writable(&shim))
+        && protected_folders
+    {
         Ok(Some(exe))
     } else {
         Err(t!(
-            "übersprungen: Der Chocolatey-Ordner gehört nicht den Administratoren",
-            "skipped: the Chocolatey folder is not owned by the administrators"
+            "übersprungen: Normale Benutzer können den Chocolatey-Ordner verändern",
+            "skipped: normal users can change the Chocolatey folder"
         ))
     }
 }

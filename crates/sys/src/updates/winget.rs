@@ -14,6 +14,7 @@ use windows::Win32::Storage::Packaging::Appx::{
 use windows::core::{PCWSTR, PWSTR, w};
 
 use super::{Candidate, Priority, Run, Scanned, trust, winsys};
+use crate::programs::common;
 use crate::{paths, proc, store};
 
 const FAMILY: PCWSTR = w!("Microsoft.DesktopAppInstaller_8wekyb3d8bbwe");
@@ -484,6 +485,17 @@ fn candidate(row: &Row, memory: &Memory) -> Candidate {
     c
 }
 
+/// The app execution alias: what a normal user can start (the package folder itself cannot be).
+pub(crate) fn user_winget() -> PathBuf {
+    paths::local_app_data().join(r"Microsoft\WindowsApps\winget.exe")
+}
+
+fn installed_for_user(exe: &std::path::Path, id: &str) -> bool {
+    let args = ["list", "--id", id, "--exact", "--scope", "user", COMMON[0], COMMON[1]];
+    proc::run(exe, &args, Duration::from_secs(120), &Cancel::default(), |_| {})
+        .is_ok_and(|out| out.ok())
+}
+
 pub(super) fn scan(ctx: &Ctx, settings: &MachineSettings) -> Scanned {
     let exe = exe().ok_or_else(missing)?;
     let memory: Memory = store::read_json(&memory_path());
@@ -540,9 +552,20 @@ pub(super) fn apply(run: &mut Run<'_>, ids: &[String]) {
         if unknown_version(&row.version) {
             args.push("--include-unknown");
         }
+        // A package installed for the user only is upgraded with the user's own rights: its
+        // installer and old uninstaller live in folders the user can write to.
+        let elevated = store::is_elevated();
+        let per_user = elevated && installed_for_user(&exe, &row.id);
         // A running installer is never killed: cancel takes effect before the next package.
         let install = |args: &[&str]| {
-            proc::run(&exe, args, Duration::from_secs(90 * 60), &Cancel::default(), |_| {})
+            let timeout = Duration::from_secs(90 * 60);
+            if per_user {
+                common::run_as_shell_user(&user_winget(), &args.join(" "), timeout).map(|e| {
+                    proc::Output { code: e.code, timed_out: e.timed_out, ..Default::default() }
+                })
+            } else {
+                proc::run(&exe, args, timeout, &Cancel::default(), |_| {})
+            }
         };
         let out = match install(&args) {
             Ok(out) => out,
@@ -555,7 +578,9 @@ pub(super) fn apply(run: &mut Run<'_>, ids: &[String]) {
         let mut code = classify(exit);
         // "No applicable upgrade" is often a scope mismatch: try each scope once.
         if code == Code::NotApplicable {
-            for scope in ["user", "machine"] {
+            // Elevated, user packages are already handled with the user's rights.
+            let scopes: &[&str] = if elevated && !per_user { &["machine"] } else { &["user", "machine"] };
+            for scope in scopes.iter().copied() {
                 let mut retry = args.clone();
                 retry.extend(["--scope", scope]);
                 if let Ok(o) = install(&retry)

@@ -304,6 +304,12 @@ fn grants_users(path: &Path, mask: u32) -> bool {
     }
 }
 
+/// A normal user can write into `path` or change who may (owner included).
+pub(crate) fn writable_by_users(path: &Path) -> bool {
+    // FILE_WRITE_DATA, FILE_APPEND_DATA, FILE_DELETE_CHILD, DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_*
+    grants_users(path, 0x2 | 0x4 | 0x40 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000)
+}
+
 /// True when a user without administrator rights could change what starting `file` runs.
 pub(crate) fn user_writable(file: &Path) -> bool {
     // FILE_WRITE_DATA, FILE_APPEND_DATA, FILE_DELETE_CHILD, DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_*

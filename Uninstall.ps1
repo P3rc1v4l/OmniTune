@@ -9,6 +9,8 @@
 [CmdletBinding()]
 param([switch]$KeepData)
 
+# No module may come from a folder a normal user can write to (see Install.ps1).
+$env:PSModulePath = "$PSHOME\Modules"
 $ErrorActionPreference = 'Stop'
 $system32 = [Environment]::GetFolderPath('System')
 $ps = Join-Path $system32 'WindowsPowerShell\v1.0\powershell.exe'
@@ -24,6 +26,24 @@ $programData = [Environment]::GetFolderPath('CommonApplicationData')
 $target = Join-Path $programFiles 'OmniTune'
 $exe = Join-Path $target 'OmniTune.exe'
 
+# Never cut a running installation or cleanup: wait for the lock.
+$lockDir = Join-Path $programData 'OmniTune\private'
+if (Test-Path -LiteralPath $lockDir) {
+    $lock = $null
+    $deadline = (Get-Date).AddMinutes(10)
+    while (-not $lock) {
+        try { $lock = [IO.File]::Open((Join-Path $lockDir 'run.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch {
+            if ((Get-Date) -gt $deadline) {
+                Write-Host 'OmniTune is busy - please try again when it has finished.' -ForegroundColor Red
+                Start-Sleep -Seconds 5
+                exit 1
+            }
+            Start-Sleep -Seconds 3
+        }
+    }
+    $lock.Dispose()
+}
 Get-CimInstance Win32_Process -Filter "Name = 'OmniTune.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.ExecutablePath -like "$target\*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -35,7 +55,10 @@ foreach ($dir in @([Environment]::GetFolderPath('Desktop'), (Join-Path $programD
 Remove-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OmniTune' -Recurse -Force -ErrorAction SilentlyContinue
 if (-not $KeepData) {
     foreach ($d in @((Join-Path $programData 'OmniTune'), (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'OmniTune'))) {
-        Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
+        # rd does not follow links that may sit in these folders.
+        if (Test-Path -LiteralPath $d) {
+            Start-Process -FilePath (Join-Path $system32 'cmd.exe') -ArgumentList "/d /c rd /s /q `"$d`"" -WindowStyle Hidden -Wait
+        }
     }
 }
 # This script lives in the folder it deletes: remove it from a detached process.

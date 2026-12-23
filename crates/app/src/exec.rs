@@ -6,16 +6,17 @@ use std::sync::{Arc, Mutex};
 use omni_core::job::Job;
 use omni_core::{Cancel, Ctx, Event, Status, t};
 use omni_sys::dispatch::{self, JobOutput};
-use omni_sys::{history, paths, store};
+use omni_sys::{history, store};
 
 /// Held while a job changes the system, so the scheduled run and the app never overlap. The lock
-/// file lives in the admin-only folder, so no unprivileged process can block or fake it.
+/// file lies in a folder normal users cannot open, so they can neither block nor fake it.
 pub fn run_lock() -> std::io::Result<File> {
-    let dir = paths::machine_data();
-    if !dir.is_dir() {
-        store::harden(&dir)?;
-    }
-    OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(dir.join("run.lock"))
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(store::lock_file()?)
 }
 
 pub fn execute(job: &Job, dry_run: bool, cancel: Cancel, sink: impl Fn(Event) + Send + Sync + 'static) -> JobOutput {

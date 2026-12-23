@@ -162,6 +162,7 @@ pub fn run(
     let started = Instant::now();
     let mut out = Output::default();
     let mut exited_at: Option<Instant> = None;
+    let mut closed = false;
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(bytes) => {
@@ -173,11 +174,18 @@ pub fn run(
                     }
                 }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            // Both pipes closed: finished once the process is gone, until then keep watching.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                closed = true;
+                std::thread::sleep(Duration::from_millis(50));
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if exited_at.is_none() && child.try_wait()?.is_some() {
             exited_at = Some(Instant::now());
+        }
+        if closed && exited_at.is_some() {
+            break;
         }
         // A detached grandchild can keep the pipes open: stop waiting shortly after the exit.
         if exited_at.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {

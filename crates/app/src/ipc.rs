@@ -23,7 +23,7 @@ use windows::Win32::System::Pipes::{
     SetNamedPipeHandleState,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
@@ -138,6 +138,12 @@ impl Worker {
 
 /// Starts the elevated worker (one UAC prompt) and waits for it to connect.
 pub fn spawn_worker() -> Result<Worker, Text> {
+    if !omni_sys::store::is_installed_copy() {
+        return Err(omni_core::t!(
+            "Dafür muss OmniTune installiert sein (Setup oder Install.cmd ausführen).",
+            "OmniTune has to be installed for this (run the setup or Install.cmd)."
+        ));
+    }
     let fail = |e: String| omni_core::t!("Administrator-Prozess: {e}", "Administrator process: {e}");
     let name = random_name().map_err(|e| fail(e.to_string()))?;
     let wide = HSTRING::from(&name);
@@ -207,7 +213,10 @@ pub fn spawn_worker() -> Result<Worker, Text> {
         SetNamedPipeHandleState(handle, Some(&mode), None, None).map_err(|e| fail(e.message()))?;
         GetNamedPipeClientProcessId(handle, &mut pid).map_err(|e| fail(e.message()))?;
     }
-    if !is_own_exe(pid) {
+    // Exactly the process just started, not merely any process of the same program.
+    // SAFETY: valid process handle.
+    let started_pid = unsafe { GetProcessId(HANDLE(process.as_raw_handle())) };
+    if pid != started_pid || !is_own_exe(pid) {
         return Err(fail("fremde Gegenstelle / unknown peer".into()));
     }
     Ok(Worker { pipe: Pipe::new(file), process })

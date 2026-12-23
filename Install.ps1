@@ -12,6 +12,9 @@
 [CmdletBinding()]
 param([switch]$NoLaunch, [switch]$Quiet)
 
+# First of all: an elevated PowerShell must not load modules from folders a normal user can write
+# to (Documents comes first by default). No cmdlet may run before this line.
+$env:PSModulePath = "$PSHOME\Modules"
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $system32 = [Environment]::GetFolderPath('System')
@@ -25,9 +28,6 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     Start-Process -FilePath $ps -Verb RunAs -ArgumentList $argList
     exit 0
 }
-# Modules only from folders a normal user cannot write to.
-$env:PSModulePath = "$PSHOME\Modules;" + (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WindowsPowerShell\Modules')
-
 $programFiles = [Environment]::GetFolderPath('ProgramFiles')
 $programData = [Environment]::GetFolderPath('CommonApplicationData')
 $target = Join-Path $programFiles 'OmniTune'
@@ -76,9 +76,10 @@ while (@(Get-AppProcess | Where-Object { $_.CommandLine -like '*UpdateEngine.ps1
 }
 # Holds the run lock of the running 2.x app/worker; waits while it is busy.
 $runLock = $null
-if (Test-Path -LiteralPath $dataDir) {
+$lockDir = Join-Path $dataDir 'private'
+if (Test-Path -LiteralPath $lockDir) {
     while (-not $runLock) {
-        try { $runLock = [IO.File]::Open((Join-Path $dataDir 'run.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        try { $runLock = [IO.File]::Open((Join-Path $lockDir 'run.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
         catch {
             if ((Get-Date) -gt $deadline) { Stop-Install 'OmniTune is busy - please try again when it has finished.' }
             Start-Sleep -Seconds 5
@@ -91,6 +92,10 @@ $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Si
 if ($running.Count) { Start-Sleep -Seconds 1 }
 
 # ------------------------------------------------------------------ copy next to the target, then swap
+# A run that was interrupted between the two renames left only the backup: bring it back first.
+if (-not (Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $backup)) {
+    Rename-Item -LiteralPath $backup -NewName (Split-Path $target -Leaf)
+}
 foreach ($d in @($staged, $backup)) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
 New-Item -ItemType Directory -Path $staged | Out-Null
 foreach ($item in @('OmniTune.exe', 'VERSION', 'Uninstall.ps1', 'Install.ps1', 'LICENSE', 'THIRD_PARTY_LICENSES.txt', 'README.md', 'CHANGELOG.md')) {
@@ -167,10 +172,8 @@ foreach ($key in @('UpdateCenter', 'ALERION Update')) {
     Remove-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$key" -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ((Test-Path -LiteralPath $legacyData) -and (Test-Path -LiteralPath (Join-Path $dataDir 'machine.json'))) {
-    # A link planted in place of the folder is removed, never followed.
-    $item = Get-Item -LiteralPath $legacyData -Force
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $item.Delete() }
-    else { Remove-Item -LiteralPath $legacyData -Recurse -Force -ErrorAction SilentlyContinue }
+    # rd removes links (also ones planted inside) without following them; Remove-Item would follow.
+    Start-Process -FilePath (Join-Path $system32 'cmd.exe') -ArgumentList "/d /c rd /s /q `"$legacyData`"" -WindowStyle Hidden -Wait
 }
 # The old program folders may contain the running 1.x script: delete them from a detached process.
 $gone = @($legacyDirs) + @((Join-Path $programFiles 'Update Center.bak'))

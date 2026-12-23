@@ -68,8 +68,9 @@ fn migrate() -> std::io::Result<()> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dry_run = args.iter().any(|a| a == "--dry-run");
-    // Elevated unattended modes: clean the inherited environment before anything else runs.
-    if matches!(args.first().map(String::as_str), Some("--worker" | "--scheduled" | "--migrate" | "--apply-schedule" | "--remove-schedule"))
+    // Elevated (window started "as administrator" included): clean the inherited environment
+    // before anything else runs.
+    if args.first().is_none_or(|a| a != "--version")
         && omni_sys::store::is_elevated()
         && omni_sys::elevated::harden_process().is_err()
     {

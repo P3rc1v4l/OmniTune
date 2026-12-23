@@ -69,11 +69,16 @@ pub fn list(limit: usize) -> Vec<Entry> {
         .collect()
 }
 
-/// Removes entries older than `days`.
+/// Removes entries older than `days`, only where this process should delete: an elevated process
+/// keeps out of the user's folder (which could be a link to anywhere).
 pub fn prune(days: u16) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let limit = now.saturating_sub(u64::from(days) * 86_400_000);
-    for dir in dirs() {
+    let dir = dirs()[usize::from(!store::is_elevated())].clone();
+    if store::is_reparse(&dir) {
+        return;
+    }
+    {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let old = e
                 .path()
