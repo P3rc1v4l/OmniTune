@@ -1,0 +1,138 @@
+//! Two settings files: user (appearance, unelevated) and machine (what the scheduled task does,
+//! writable by administrators only).
+use serde::{Deserialize, Serialize};
+
+use crate::job::Source;
+use crate::text::Lang;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Accent {
+    #[default]
+    Jade,
+    Blue,
+    Violet,
+    Amber,
+    Rose,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserSettings {
+    pub language: Option<Lang>,
+    pub theme: ThemeChoice,
+    pub accent: Accent,
+    /// UI scale in percent (80..=160).
+    pub scale: u16,
+    pub start_page: crate::Module,
+}
+
+impl Default for UserSettings {
+    fn default() -> Self {
+        Self {
+            language: None,
+            theme: ThemeChoice::System,
+            accent: Accent::Jade,
+            scale: 100,
+            start_page: crate::Module::Overview,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Frequency {
+    #[default]
+    Off,
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Schedule {
+    pub frequency: Frequency,
+    /// "HH:MM"
+    pub time: String,
+    /// 0 = Monday
+    pub weekday: u8,
+    /// 1..=28
+    pub day_of_month: u8,
+    pub wake: bool,
+    pub install_updates: bool,
+    /// Cleanup ids run together with the schedule.
+    pub cleanup: Vec<String>,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            frequency: Frequency::Off,
+            time: "18:00".into(),
+            weekday: 6,
+            day_of_month: 1,
+            wake: false,
+            install_updates: true,
+            cleanup: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MachineSettings {
+    pub disabled_sources: Vec<Source>,
+    /// Update item ids (`source|id`) never offered as selected.
+    pub excluded: Vec<String>,
+    pub restore_point: bool,
+    pub backup_drivers: bool,
+    pub winget_include_unknown: bool,
+    pub nvidia_studio: bool,
+    pub min_battery_percent: u8,
+    pub min_free_space_gb: u32,
+    pub schedule: Schedule,
+    pub log_retention_days: u16,
+}
+
+impl Default for MachineSettings {
+    fn default() -> Self {
+        Self {
+            disabled_sources: Vec::new(),
+            excluded: Vec::new(),
+            restore_point: true,
+            backup_drivers: true,
+            winget_include_unknown: true,
+            nvidia_studio: false,
+            min_battery_percent: 40,
+            min_free_space_gb: 10,
+            schedule: Schedule::default(),
+            log_retention_days: 60,
+        }
+    }
+}
+
+impl MachineSettings {
+    /// Clamps values read from disk or received from the UI.
+    pub fn sanitized(mut self) -> Self {
+        self.min_battery_percent = self.min_battery_percent.min(100);
+        self.min_free_space_gb = self.min_free_space_gb.min(1000);
+        self.log_retention_days = self.log_retention_days.clamp(7, 3650);
+        self.schedule.weekday = self.schedule.weekday.min(6);
+        self.schedule.day_of_month = self.schedule.day_of_month.clamp(1, 28);
+        if !crate::util::valid_time(&self.schedule.time) {
+            self.schedule.time = "18:00".into();
+        }
+        self.excluded.retain(|s| crate::util::valid_item_id(s));
+        self.excluded.truncate(2000);
+        self.schedule.cleanup.retain(|s| crate::util::valid_item_id(s));
+        self.schedule.cleanup.truncate(100);
+        self
+    }
+}
