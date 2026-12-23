@@ -7,6 +7,7 @@ use omni_core::{
     Action, Cancel, Ctx, Item, Lang, Level, Report, ScanResult, Severity, Status, Text, t,
 };
 
+use crate::optimize::native;
 use crate::{paths, proc, system};
 
 mod catalog;
@@ -15,20 +16,42 @@ pub(crate) mod testutil;
 mod walk;
 mod win;
 
-use catalog::{Category, Kind, Roots, categories};
-use walk::{Error, Stats, walk};
+use catalog::{Category, Kind, Roots, Withheld};
+use walk::{Error, Keep, Stats, walk};
 
 /// What the cleanup sees of the machine; tests point it into temporary folders.
 struct Env {
     roots: Roots,
     processes: fn() -> Option<HashSet<String>>,
+    /// What temporary folders must keep.
+    needed: fn() -> Keep,
+    /// This account is not the one of the signed-in user: its own folders are off limits.
+    foreign: bool,
     /// Services, privileges, recycle bin and DISM of the real system.
     live: bool,
 }
 
 impl Env {
     fn system() -> Self {
-        Self { roots: Roots::system(), processes: win::running_processes, live: true }
+        Self {
+            roots: Roots::system(),
+            processes: win::running_processes,
+            needed: win::needed_files,
+            foreign: native::foreign_account(),
+            live: true,
+        }
+    }
+
+    fn categories(&self) -> Vec<Category> {
+        let mut all = catalog::categories(&self.roots);
+        if self.foreign {
+            all.iter_mut().for_each(Category::withhold);
+        }
+        all
+    }
+
+    fn keep(&self, category: &Category) -> Option<Keep> {
+        category.places.iter().any(|p| p.rules.guarded).then(self.needed)
     }
 
     /// The first process of `category` that is running.
@@ -50,9 +73,12 @@ fn sized(bytes: u64) -> (String, String) {
 struct Measure {
     stats: Stats,
     present: bool,
-    denied: bool,
-    refused: bool,
-    failed: Option<u32>,
+    /// Folders left out, by reason.
+    denied: u32,
+    refused: u32,
+    failed: u32,
+    /// The last unexpected error.
+    code: u32,
 }
 
 impl Measure {
@@ -65,27 +91,29 @@ impl Measure {
             Err(Error::Missing) => {}
             Err(Error::Denied) => {
                 self.present = true;
-                self.denied = true;
+                self.denied += 1;
             }
             Err(Error::Unsafe) => {
                 self.present = true;
-                self.refused = true;
+                self.refused += 1;
             }
             Err(Error::Io(code)) => {
                 self.present = true;
-                self.failed = Some(code);
+                self.failed += 1;
+                self.code = code;
             }
         }
     }
 }
 
-fn measure(category: &Category, cancel: &Cancel) -> Measure {
+fn measure(env: &Env, category: &Category, cancel: &Cancel) -> Measure {
+    let keep = env.keep(category);
     let mut m = Measure::default();
     for p in &category.places {
         if cancel.is_cancelled() {
             break;
         }
-        m.record(walk(&p.base, &p.rel, p.rules, false, cancel, &mut |_| {}));
+        m.record(walk(&p.base, &p.rel, p.rules, false, cancel, keep.as_ref(), &mut |_| {}));
     }
     m
 }
@@ -121,19 +149,19 @@ fn item(env: &Env, category: &Category, cancel: &Cancel) -> Option<Item> {
             item.details.push((t!("Elemente", "Items"), Text::raw(count.to_string())));
         }
         _ => {
-            let m = measure(category, cancel);
+            let m = measure(env, category, cancel);
             if !m.present {
                 return None;
             }
-            let incomplete = m.denied || m.stats.skipped > 0;
+            let incomplete = m.denied > 0 || m.stats.skipped > 0;
             // An emptied Windows.old folder stays behind; nothing left to offer.
             if category.kind == Kind::WindowsOld && m.stats.files == 0 && !incomplete {
                 return None;
             }
-            item.size = (!m.denied || m.stats.files > 0).then_some(m.stats.bytes);
+            item.size = (m.denied == 0 || m.stats.files > 0).then_some(m.stats.bytes);
             item.details.push((t!("Dateien", "Files"), Text::raw(m.stats.files.to_string())));
             item.details.push((t!("Ordner", "Folders"), places_text(category)));
-            if m.refused {
+            if m.refused > 0 {
                 item.tag = Some((
                     Severity::Warn,
                     t!("Verknüpfung – wird ausgelassen", "Link – left out"),
@@ -155,9 +183,12 @@ fn item(env: &Env, category: &Category, cancel: &Cancel) -> Option<Item> {
 }
 
 fn scan_in(env: &Env, ctx: &Ctx) -> ScanResult {
-    let all = categories(&env.roots);
+    let all = env.categories();
     let total = all.len().max(1);
     let mut result = ScanResult::default();
+    if env.foreign {
+        result.notes.push((Severity::Warn, native::foreign_scan_text()));
+    }
     for (i, category) in all.iter().enumerate() {
         if ctx.cancelled() {
             result.notes.push((
@@ -167,7 +198,9 @@ fn scan_in(env: &Env, ctx: &Ctx) -> ScanResult {
             break;
         }
         ctx.progress(i as f32 / total as f32, category.title.clone());
-        result.items.extend(item(env, category, &ctx.cancel));
+        if category.withheld != Withheld::All {
+            result.items.extend(item(env, category, &ctx.cancel));
+        }
     }
     ctx.progress(1.0, t!("Fertig", "Done"));
     result
@@ -207,7 +240,8 @@ fn ratio(done: u64, planned: u64) -> f32 {
 }
 
 fn delete_folders(env: &Env, ctx: &Ctx, category: &Category, span: Span) -> Done {
-    let planned_bytes = measure(category, &ctx.cancel).stats.bytes;
+    let planned_bytes = measure(env, category, &ctx.cancel).stats.bytes;
+    let keep = env.keep(category);
     let mut m = Measure::default();
     let mut last = Instant::now();
     let mut blocked = None;
@@ -236,43 +270,56 @@ fn delete_folders(env: &Env, ctx: &Ctx, category: &Category, span: Span) -> Done
                 );
             }
         };
-        m.record(walk(&p.base, &p.rel, p.rules, true, &ctx.cancel, &mut tick));
+        m.record(walk(&p.base, &p.rel, p.rules, true, &ctx.cancel, keep.as_ref(), &mut tick));
         ctx.progress(span.at(ratio(m.stats.bytes, planned_bytes)), category.title.clone());
     }
-    let (files, skipped) = (m.stats.files, m.stats.skipped);
+    outcome(&m, blocked, category.withheld == Withheld::Some)
+}
+
+/// Judges what a deletion achieved. "Done" needs at least one deleted file.
+fn outcome(m: &Measure, blocked: Option<&str>, withheld: bool) -> Done {
+    let (files, skipped, kept) = (m.stats.files, m.stats.skipped, m.stats.kept);
+    let (denied, refused, failed) = (m.denied, m.refused, m.failed);
+    if let (0, Some(process), false) = (files, blocked, m.stats.cancelled) {
+        return Done::new(Status::Skipped, t!("{process} läuft", "{process} is running"));
+    }
     let (de, en) = sized(m.stats.bytes);
-    let mut message = Text::new(
-        format!("{files} Dateien gelöscht, {de} freigegeben"),
-        format!("{files} files deleted, {en} freed"),
+    let mut message = if files > 0 {
+        t!("{files} Dateien gelöscht, {de} freigegeben", "{files} files deleted, {en} freed")
+    } else {
+        t!("Nichts gelöscht", "Nothing deleted")
+    };
+    let mut add = |on: bool, more: Text| {
+        if on {
+            message.de.push_str(&format!("; {}", more.de));
+            message.en.push_str(&format!("; {}", more.en));
+        }
+    };
+    add(skipped > 0, t!("{skipped} in Benutzung oder gesperrt", "{skipped} in use or locked"));
+    add(kept > 0, t!("{kept} werden noch gebraucht und bleiben", "{kept} are still needed and stay"));
+    add(denied > 0, t!("Zugriff auf {denied} Ordner verweigert", "access to {denied} folders denied"));
+    add(
+        refused > 0,
+        t!("{refused} Ordner sind Verknüpfungen und bleiben unangetastet", "{refused} folders are links and are left alone"),
     );
-    if skipped > 0 {
-        message.de.push_str(&format!("; {skipped} in Benutzung oder gesperrt"));
-        message.en.push_str(&format!("; {skipped} in use or locked"));
+    let code = m.code;
+    add(failed > 0, t!("{failed} Ordner mit Fehler {code:#010x}", "{failed} folders with error {code:#010x}"));
+    if let Some(process) = blocked {
+        add(true, t!("Rest ausgelassen, {process} läuft", "rest left out, {process} is running"));
     }
-    let mut status = Status::Done;
-    if m.stats.cancelled {
-        status = Status::Cancelled;
-    } else if let Some(process) = blocked {
-        if files == 0 {
-            return Done::new(Status::Skipped, t!("{process} läuft", "{process} is running"));
-        }
-        message.de.push_str(&format!("; Rest ausgelassen, {process} läuft"));
-        message.en.push_str(&format!("; rest left out, {process} is running"));
-    } else if files == 0 {
-        if m.denied {
-            status = Status::Failed;
-            message = t!("Zugriff verweigert", "Access denied");
-        } else if let Some(code) = m.failed {
-            status = Status::Failed;
-            message = t!("Fehler {code:#010x}", "Error {code:#010x}");
-        } else if m.refused {
-            status = Status::Skipped;
-            message = t!(
-                "Ordner ist eine Verknüpfung und bleibt unangetastet",
-                "Folder is a link and is left alone"
-            );
-        }
-    }
+    add(
+        withheld,
+        t!("Ordner des angemeldeten Benutzers ausgelassen (anderes Konto)", "folders of the signed-in user left out (other account)"),
+    );
+    let status = if m.stats.cancelled {
+        Status::Cancelled
+    } else if files > 0 {
+        Status::Done
+    } else if denied > 0 || failed > 0 {
+        Status::Failed
+    } else {
+        Status::Skipped
+    };
     Done { status, message, bytes: m.stats.bytes }
 }
 
@@ -395,7 +442,7 @@ fn planned(env: &Env, ctx: &Ctx, category: &Category) -> Done {
     let bytes = match category.kind {
         Kind::Components => None,
         Kind::RecycleBin => env.live.then(win::recycle_bin).flatten().map(|b| b.0),
-        _ => Some(measure(category, &ctx.cancel).stats.bytes),
+        _ => Some(measure(env, category, &ctx.cancel).stats.bytes),
     };
     if ctx.cancelled() {
         return Done::new(Status::Cancelled, t!("abgebrochen", "cancelled"));
@@ -411,6 +458,9 @@ fn planned(env: &Env, ctx: &Ctx, category: &Category) -> Done {
 }
 
 fn clean_one(env: &Env, ctx: &Ctx, category: &Category, span: Span) -> Done {
+    if category.withheld == Withheld::All {
+        return Done::new(Status::Skipped, native::foreign_text());
+    }
     if ctx.dry_run {
         return planned(env, ctx, category);
     }
@@ -436,7 +486,7 @@ fn clean_one(env: &Env, ctx: &Ctx, category: &Category, span: Span) -> Done {
 }
 
 fn clean_in(env: &Env, ctx: &Ctx, ids: &[String]) -> Report {
-    let all = categories(&env.roots);
+    let all = env.categories();
     let total = ids.len().max(1);
     let mut report = Report::default();
     for (i, id) in ids.iter().enumerate() {

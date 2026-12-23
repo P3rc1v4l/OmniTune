@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use omni_core::Event;
 
+use super::catalog::categories;
 use super::testutil::{TempDir, junction};
 use super::*;
 
@@ -26,6 +27,8 @@ fn env(t: &TempDir) -> Env {
             windows: at("drive").join("Windows"),
         },
         processes: no_processes,
+        needed: Keep::default,
+        foreign: false,
         live: false,
     }
 }
@@ -175,6 +178,60 @@ fn dry_run_cancelled_while_measuring() {
 }
 
 #[test]
+fn nothing_deleted_is_not_done() {
+    let t = TempDir::new("nothing");
+    let e = env(&t);
+    let cached = t.path().join(PROFILE).join(r"Cache\f_1");
+    file(&cached);
+    let open = fs::File::open(&cached).unwrap();
+    let r = clean_in(&e, &Ctx::silent(), &ids(&["browser-chrome", "browser-chrome"]));
+    assert!(r.outcomes.iter().all(|o| o.status == Status::Skipped), "{:?}", r.outcomes);
+    assert!(r.outcomes[0].message.en.contains("1 in use"));
+    drop(open);
+
+    let some = |files, denied, refused| {
+        let stats = Stats { files, ..Stats::default() };
+        outcome(&Measure { stats, denied, refused, ..Measure::default() }, None, false)
+    };
+    assert_eq!(some(0, 1, 0).status, Status::Failed);
+    assert_eq!(some(0, 0, 0).status, Status::Skipped);
+    let part = some(3, 2, 1);
+    assert_eq!(part.status, Status::Done);
+    assert!(part.message.en.contains("access to 2 folders denied") && part.message.en.contains("1 folders are links"));
+}
+
+#[test]
+fn temporary_files_must_be_a_week_old() {
+    let t = TempDir::new("week");
+    for c in categories(&env(&t).roots).iter().filter(|c| c.id.starts_with("temp-")) {
+        for p in &c.places {
+            assert!(p.rules.guarded && p.rules.min_age == Duration::from_secs(7 * 86_400), "{}", c.id);
+        }
+    }
+}
+
+#[test]
+fn another_accounts_profile_is_left_alone() {
+    let t = TempDir::new("foreign");
+    let mut e = env(&t);
+    e.foreign = true;
+    let mine = t.path().join(PROFILE).join(r"Cache\f_1");
+    let user = t.path().join(r"local\Microsoft\Windows\WER\ReportQueue\a");
+    let machine = t.path().join(r"data\Microsoft\Windows\WER\ReportQueue\a");
+    for f in [&mine, &user, &machine] {
+        file(f);
+    }
+    let scan = scan_in(&e, &Ctx::silent());
+    assert!(!scan.items.iter().any(|i| ["browser-chrome", "recycle-bin", "temp-user"].contains(&i.id.as_str())));
+    assert!(scan.items.iter().any(|i| i.id == "error-reports") && !scan.notes.is_empty());
+    let r = clean_in(&e, &Ctx::silent(), &ids(&["browser-chrome", "recycle-bin", "error-reports"]));
+    let states: Vec<_> = r.outcomes.iter().map(|o| o.status).collect();
+    assert_eq!(states, [Status::Skipped, Status::Skipped, Status::Done]);
+    assert_eq!(r.outcomes[0].message, native::foreign_text());
+    assert!(mine.exists() && user.exists() && !machine.exists());
+}
+
+#[test]
 fn unknown_id_and_cancel() {
     let t = TempDir::new("cancelid");
     let e = env(&t);
@@ -203,7 +260,7 @@ fn dism_progress_lines() {
 #[test]
 fn real_scan_is_read_only_and_listed() {
     let result = scan(&Ctx::silent());
-    assert!(result.items.iter().any(|i| i.id == "temp-user"));
+    assert!(native::foreign_account() || result.items.iter().any(|i| i.id == "temp-user"));
     for i in &result.items {
         println!("{:24} {:>14?} {:?}", i.id, i.size, i.tag.as_ref().map(|t| &t.1.en));
     }

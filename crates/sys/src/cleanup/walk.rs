@@ -26,7 +26,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FileAttributeTagInfo, FileDispositionInfo,
+    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_WRITE_DATA, FILE_TRAVERSE, FileAttributeTagInfo, FileDispositionInfo,
     FileDispositionInfoEx, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileStandardInfo,
     GetFileInformationByHandleEx, GetFinalPathNameByHandleW, OPEN_EXISTING, SYNCHRONIZE,
     SetFileInformationByHandle,
@@ -58,6 +58,16 @@ pub struct Rules {
     pub remove_links: bool,
     /// Use backup/restore privileges (already enabled by the caller).
     pub backup: bool,
+    /// Leave out entries directly below the start that something still needs (see [`Keep`]).
+    pub guarded: bool,
+}
+
+/// Lower case full paths that must survive, together with the entry below the start they are in.
+#[derive(Clone, Debug, Default)]
+pub struct Keep {
+    pub paths: Vec<String>,
+    /// The list could not be read completely: keep everything.
+    pub unknown: bool,
 }
 
 impl Default for Rules {
@@ -69,6 +79,7 @@ impl Default for Rules {
             prune_dirs: true,
             remove_links: false,
             backup: false,
+            guarded: false,
         }
     }
 }
@@ -79,6 +90,8 @@ pub struct Stats {
     pub bytes: u64,
     /// In use or access denied.
     pub skipped: u64,
+    /// Entries left out because of [`Keep`] or a file in use inside.
+    pub kept: u64,
     pub cancelled: bool,
 }
 
@@ -87,6 +100,7 @@ impl Stats {
         self.files += other.files;
         self.bytes += other.bytes;
         self.skipped += other.skipped;
+        self.kept += other.kept;
         self.cancelled |= other.cancelled;
     }
 }
@@ -436,6 +450,8 @@ struct Walk<'a> {
     cutoff: u64,
     stats: Stats,
     tick: &'a mut dyn FnMut(&Stats),
+    /// Path of the start and what to keep below it.
+    keep: Option<(String, &'a Keep)>,
     /// Runs between listing an entry and opening it (race tests).
     #[cfg(test)]
     before_open: Option<&'a dyn Fn(&str)>,
@@ -444,6 +460,46 @@ struct Walk<'a> {
 impl Walk<'_> {
     fn old_enough(&self, e: &Entry) -> bool {
         self.rules.min_age.is_zero() || e.newest < self.cutoff
+    }
+
+    /// Something still needs `e`, an entry directly below the start.
+    fn needed(&self, dir: &Handle, e: &Entry) -> bool {
+        let Some((start, keep)) = &self.keep else { return false };
+        let path = format!("{start}\\{}", String::from_utf16_lossy(&e.name).to_lowercase());
+        keep.unknown
+            || keep.paths.iter().any(|k| inside(k, Path::new(&path)))
+            // Looking for open files disturbs their owner for a moment, so not while measuring.
+            || (self.delete && is_plain_dir(e.attrs) && self.in_use(dir, e, 0))
+    }
+
+    /// Whether some file below the folder `e` is open or running.
+    fn in_use(&self, parent: &Handle, e: &Entry, depth: u32) -> bool {
+        const SHARING_VIOLATION: u32 = 0xC000_0043;
+        if self.cancel.is_cancelled() || depth > MAX_DEPTH {
+            return true;
+        }
+        let access = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let folder = match open_at(parent, &e.name, access, share, false) {
+            Ok(h) => h,
+            Err(e) => return e != Error::Missing,
+        };
+        if !attributes(&folder).is_ok_and(is_plain_dir) {
+            return false;
+        }
+        let Ok(entries) = list(&folder) else { return true };
+        entries.iter().any(|e| {
+            if e.attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                return false;
+            }
+            if e.attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+                return self.in_use(&folder, e, depth + 1);
+            }
+            let open = |access| open_at(&folder, &e.name, access, FILE_SHARE_NONE, false).err();
+            open(DELETE | FILE_READ_ATTRIBUTES).is_some_and(|e| e != Error::Missing)
+                // Running programs and loaded libraries only refuse writing.
+                || open(FILE_WRITE_DATA) == Some(Error::Io(SHARING_VIOLATION))
+        })
     }
 
     /// Returns false when cancelled.
@@ -463,6 +519,10 @@ impl Walk<'_> {
             #[cfg(test)]
             if let Some(f) = self.before_open {
                 f(&String::from_utf16_lossy(&e.name));
+            }
+            if depth == 0 && self.needed(dir, &e) {
+                self.stats.kept += 1;
+                continue;
             }
             let link = e.attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
             let is_dir = e.attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
@@ -580,9 +640,14 @@ pub fn walk(
     rules: Rules,
     delete: bool,
     cancel: &Cancel,
+    keep: Option<&Keep>,
     tick: &mut dyn FnMut(&Stats),
 ) -> Result<Stats, Error> {
     let root = open_root(base, rel, rules.backup)?;
+    let keep = match keep {
+        Some(k) => Some((final_path(&root).ok_or(Error::Unsafe)?, k)),
+        None => None,
+    };
     let mut w = Walk {
         rules,
         delete,
@@ -590,6 +655,7 @@ pub fn walk(
         cutoff: ticks_before_now(rules.min_age),
         stats: Stats::default(),
         tick,
+        keep,
         #[cfg(test)]
         before_open: None,
     };
