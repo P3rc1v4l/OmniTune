@@ -41,6 +41,11 @@ pub const SCAN_MODULES: [Module; 7] = [
     Module::System,
 ];
 
+/// Jobs that change or check something; scans and saving settings are not results of their own.
+fn counts(job: &Job) -> bool {
+    !matches!(job, Job::Scan { .. } | Job::SaveMachineSettings { .. })
+}
+
 #[derive(Default)]
 pub struct ModuleState {
     pub result: Option<ScanResult>,
@@ -57,6 +62,12 @@ pub struct ModuleState {
 }
 
 impl ModuleState {
+    /// Part of the area could not be checked, so "nothing found" does not mean "all fine".
+    pub fn incomplete(&self, module: Module) -> bool {
+        let failed = |s: Severity| s == Severity::Critical || (module == Module::Updates && s == Severity::Warn);
+        self.result.as_ref().is_some_and(|r| r.notes.iter().any(|(s, _)| failed(*s)))
+    }
+
     pub fn items(&self) -> &[Item] {
         self.result.as_ref().map_or(&[], |r| &r.items)
     }
@@ -130,6 +141,15 @@ pub struct Running {
     pub scan_only: bool,
     /// The settings this job stores.
     pub saving: Option<MachineSettings>,
+    /// Belongs into the result summary.
+    pub counted: bool,
+}
+
+/// What one finished job did; the jobs started together are shown together.
+pub struct Done {
+    pub module: Module,
+    pub dry_run: bool,
+    pub report: Report,
 }
 
 pub struct Confirm {
@@ -165,6 +185,8 @@ pub struct App {
     pub show_log: bool,
     pub history: Vec<history::Entry>,
     pub history_index: usize,
+    /// Results of the current or last batch of jobs; shown on the start page until dismissed.
+    pub batch: Vec<Done>,
     pub dry_run: bool,
     pub sampler: system::Sampler,
     pub metrics: Vec<system::Metrics>,
@@ -220,6 +242,7 @@ impl App {
             show_log: false,
             history: if persist { history::list(200) } else { Vec::new() },
             history_index: 0,
+            batch: Vec::new(),
             dry_run: false,
             sampler: system::Sampler::default(),
             metrics: Vec::new(),
@@ -285,6 +308,9 @@ impl App {
 
     pub fn run(&mut self, job: Job) {
         let dry_run = self.dry_run && !matches!(job, Job::SaveMachineSettings { .. } | Job::Scan { .. });
+        if self.running.is_none() && self.queue.is_empty() && counts(&job) {
+            self.batch.clear();
+        }
         if self.running.is_some() {
             self.queue.push_back((job, dry_run));
             return;
@@ -300,14 +326,18 @@ impl App {
         };
         let title = title.get(self.lang).to_string();
         let scan_only = matches!(job, Job::Scan { .. });
+        let counted = counts(&job);
         let saving = match &job {
             Job::SaveMachineSettings { settings } => Some(settings.clone()),
             _ => None,
         };
-        self.log.clear();
+        // The log of a batch stays complete.
+        if self.batch.is_empty() {
+            self.log.clear();
+        }
         self.last_report = None;
         let seq = self.runner.start(job, dry_run);
-        self.running = Some(Running { seq, title, module, fraction: None, step: String::new(), dry_run, cancelling: false, uninstalling, scan_only, saving });
+        self.running = Some(Running { seq, title, module, fraction: None, step: String::new(), dry_run, cancelling: false, uninstalling, scan_only, saving, counted });
     }
 
     pub fn item_title(&self, module: Module, id: &str) -> String {
@@ -403,7 +433,9 @@ impl App {
             Msg::Scanned { module, generation, result } => {
                 let state = self.modules.entry(module).or_default();
                 if state.generation == generation {
-                    if !result.items.is_empty() {
+                    // Keep "nothing to do", but never a scan that failed.
+                    let failed = result.notes.iter().any(|(s, _)| *s == Severity::Critical || (result.items.is_empty() && *s == Severity::Warn));
+                    if !failed {
                         self.cache.put(module, &result);
                     }
                     state.apply(result);
@@ -517,6 +549,9 @@ impl App {
         }
         self.leftover_queue.extend(uninstalled(r.uninstalling, &report));
         self.next_leftovers();
+        if r.counted {
+            self.batch.push(Done { module: r.module, dry_run: r.dry_run, report: report.clone() });
+        }
         if let Some((job, dry_run)) = self.queue.pop_front() {
             self.start(job, dry_run);
         }
@@ -572,6 +607,10 @@ impl App {
         list::leftover_dialog(self, &ctx, &p);
         shell::confirm_dialog(self, &ctx, &p);
         shell::close_dialog(self, &ctx, &p);
+        // A dialog covers everything; the window itself stays usable.
+        if self.confirm.is_some() || self.close_asked || self.leftovers.as_ref().is_some_and(|l| l.result.is_some()) {
+            shell::title_over_dialog(self, &ctx, &p);
+        }
         shell::window_edges(&ctx);
         // Keep the live metrics moving only where they are visible.
         if self.wizard.is_none() && matches!(self.page, Module::Overview | Module::System) {

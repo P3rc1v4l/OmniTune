@@ -42,10 +42,14 @@ pub fn module_icon(module: Module) -> &'static str {
     }
 }
 
-fn window_controls(ui: &mut Ui, p: &Palette, app: &App) {
+/// Close, maximise and minimise at fixed places at the right end of `bar`.
+fn window_controls(ui: &mut Ui, p: &Palette, app: &App, bar: Rect) {
     let maximised = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-    ui.spacing_mut().item_spacing.x = 0.0;
-    if widgets::window_button(ui, p, WindowButton::Close, tr!(app, "Schließen", "Close"), TITLE).clicked() {
+    let place = |n: f32| Rect::from_min_size(pos2(bar.right() - n * 46.0, bar.top()), vec2(46.0, TITLE));
+    let button = |ui: &mut Ui, n: f32, kind, label: &str| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(place(n)), |ui| widgets::window_button(ui, p, kind, label, TITLE)).inner
+    };
+    if button(ui, 1.0, WindowButton::Close, tr!(app, "Schließen", "Close")).clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
     }
     let (kind, label) = if maximised {
@@ -53,10 +57,10 @@ fn window_controls(ui: &mut Ui, p: &Palette, app: &App) {
     } else {
         (WindowButton::Maximise, tr!(app, "Maximieren", "Maximise"))
     };
-    if widgets::window_button(ui, p, kind, label, TITLE).clicked() {
+    if button(ui, 2.0, kind, label).clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!maximised));
     }
-    if widgets::window_button(ui, p, WindowButton::Minimise, tr!(app, "Minimieren", "Minimise"), TITLE).clicked() {
+    if button(ui, 3.0, WindowButton::Minimise, tr!(app, "Minimieren", "Minimise")).clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 }
@@ -100,15 +104,12 @@ pub fn title_bar(app: &mut App, ui: &mut Ui, p: &Palette) {
                 }
             }
 
-            let right = Rect::from_min_max(pos2(full.right() - 138.0, full.top()), full.max);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)), |ui| {
-                window_controls(ui, p, app);
-            });
+            window_controls(ui, p, app, full);
         });
 }
 
 /// While a dialog covers everything, the window can still be moved, minimised and closed.
-fn title_over_dialog(app: &App, ctx: &egui::Context, p: &Palette) {
+pub fn title_over_dialog(app: &App, ctx: &egui::Context, p: &Palette) {
     let screen = ctx.content_rect();
     egui::Area::new(Id::unique("title-over-dialog"))
         .order(Order::Tooltip)
@@ -117,10 +118,9 @@ fn title_over_dialog(app: &App, ctx: &egui::Context, p: &Palette) {
             let bar = Rect::from_min_size(screen.min, vec2(screen.width(), TITLE));
             let drag = Rect::from_min_max(bar.min, pos2(bar.right() - 138.0, bar.bottom()));
             drag_zone(ui, drag, ui.scope_id().with("drag"));
-            let right = Rect::from_min_max(pos2(bar.right() - 138.0, bar.top()), bar.max);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)), |ui| {
-                window_controls(ui, p, app);
-            });
+            // Covers the dimmed buttons underneath.
+            ui.painter().rect_filled(Rect::from_min_max(drag.right_top(), bar.max), CornerRadius::ZERO, p.surface);
+            window_controls(ui, p, app, bar);
         });
 }
 
@@ -426,7 +426,6 @@ pub fn confirm_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
     if modal.should_close() {
         decided.get_or_insert(false);
     }
-    title_over_dialog(app, ctx, p);
     if let Some(yes) = decided
         && let Some(c) = app.confirm.take()
     {
@@ -469,7 +468,6 @@ pub fn close_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
     if modal.should_close() {
         decided.get_or_insert(false);
     }
-    title_over_dialog(app, ctx, p);
     if let Some(quit) = decided {
         app.close_asked = false;
         if quit {

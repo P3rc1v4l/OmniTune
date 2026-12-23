@@ -98,7 +98,7 @@ fn text(app: &App, row: Row) -> (&'static str, &'static str) {
         Row::Sources => (tr!(app, "Update-Quellen", "Update sources"), tr!(app, "Wo nach Updates gesucht wird.", "Where updates are looked for.")),
         Row::Drivers => (tr!(app, "Treiber und winget", "Drivers and winget"), tr!(app, "Welche Treiberlinie und welche Programme angeboten werden.", "Which driver branch and which apps are offered.")),
         Row::Excluded => (tr!(app, "Ausgeschlossene Updates", "Excluded updates"), tr!(app, "Werden nicht vorgeschlagen.", "Are not suggested.")),
-        Row::Schedule => (tr!(app, "Geplante Wartung", "Scheduled maintenance"), tr!(app, "OmniTune hält den PC von selbst aktuell und aufgeräumt.", "OmniTune keeps the PC current and tidy by itself.")),
+        Row::Schedule => (tr!(app, "Geplante Wartung", "Scheduled maintenance"), tr!(app, "OmniTune installiert nach Plan Updates und bereinigt, was du auswählst.", "OmniTune installs updates on a plan and cleans what you choose.")),
         Row::Safety => (tr!(app, "Absicherung", "Safety"), tr!(app, "Wiederherstellungspunkt, Treibersicherung und Grenzen für Updates.", "Restore point, driver backup and limits for updates.")),
         Row::History => (tr!(app, "Verlauf aufbewahren", "Keep history"), tr!(app, "Ältere Einträge werden gelöscht.", "Older entries are deleted.")),
         Row::Reset => (tr!(app, "Darstellung zurücksetzen", "Reset appearance"), tr!(app, "Alle Einstellungen für Aussehen und Verhalten auf den Anfang.", "All appearance and behaviour settings back to the start.")),
@@ -466,16 +466,34 @@ fn schedule(app: &mut App, ui: &mut Ui, p: &Palette) {
     app.machine.schedule = s;
 }
 
-fn categories(app: &mut App, ui: &mut Ui, p: &Palette) {
+/// In a narrow window the categories sit above the settings.
+fn categories(app: &mut App, ui: &mut Ui, p: &Palette, narrow: bool) {
     let hint = format!("{}  {}", icon::MAGNIFYING_GLASS, tr!(app, "Einstellung suchen", "Find a setting"));
     ui.add(egui::TextEdit::singleline(&mut app.settings_filter).hint_text(hint).desired_width(f32::INFINITY));
     ui.add_space(6.0);
-    for tab in TABS {
+    let entry = |app: &mut App, ui: &mut Ui, tab: Tab| {
         let (glyph, label) = tab_label(app, tab);
         let selected = app.settings_filter.is_empty() && app.settings_tab == tab;
-        if widgets::nav(ui, p, glyph, label, selected, None, false, false).clicked() {
+        let clicked = if narrow {
+            ui.selectable_label(selected, label).clicked()
+        } else {
+            widgets::nav(ui, p, glyph, label, selected, None, false, false).clicked()
+        };
+        if clicked {
             app.settings_tab = tab;
             app.settings_filter.clear();
+        }
+    };
+    if narrow {
+        ui.horizontal_wrapped(|ui| {
+            for tab in TABS {
+                entry(app, ui, tab);
+            }
+        });
+        ui.add_space(6.0);
+    } else {
+        for tab in TABS {
+            entry(app, ui, tab);
         }
     }
 }
@@ -503,12 +521,16 @@ fn save_bar(app: &mut App, ui: &mut Ui, p: &Palette) {
 pub fn page(app: &mut App, ui: &mut Ui, p: &Palette) {
     widgets::title(ui, p, tr!(app, "Einstellungen", "Settings"), 21.0);
     ui.add_space(6.0);
-    egui::Panel::left("settings-tabs")
-        .exact_size(210.0)
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 12, top: 0, bottom: 0 }))
-        .show(ui, |ui| categories(app, ui, p));
+    if ui.available_width() < 640.0 {
+        categories(app, ui, p, true);
+    } else {
+        egui::Panel::left("settings-tabs")
+            .exact_size(210.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 12, top: 0, bottom: 0 }))
+            .show(ui, |ui| categories(app, ui, p, false));
+    }
     save_bar(app, ui, p);
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.set_max_width(ui.available_width().min(680.0));

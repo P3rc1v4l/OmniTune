@@ -13,6 +13,12 @@ Alle relevanten Änderungen an OmniTune (bis v1.7.0 „Update Center“, bis v1.
   Seitenleiste, Animationen, Sprache, Startseite, Prüfen beim Start, Ziele, erweiterte Werkzeuge,
   jeweils mit „Standard wiederherstellen“.
 - Nachfrage, wenn das Fenster während eines Vorgangs geschlossen wird.
+- Zusammenfassung nach einer Aktion auf der Startseite: installierte Updates, geänderte
+  Einstellungen, freigeräumter Speicher, Fehler und nötiger Neustart.
+
+### Fixed
+- Ein Bereich gilt nicht mehr als in Ordnung, wenn die Prüfung fehlschlug, eine Update-Quelle
+  nicht antwortete oder Windows Update noch sucht.
 
 ### Changed
 - Alle Bereiche werden beim Start im Hintergrund geprüft. Das letzte Ergebnis erscheint sofort

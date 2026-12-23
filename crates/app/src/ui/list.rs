@@ -363,9 +363,14 @@ pub fn page(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
     }
     let rows = rows(&result.items, lang, &needle);
     if rows.is_empty() {
+        let (partial, incomplete) = (state.partial, state.incomplete(module));
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
-            let text = if needle.is_empty() {
+            let text = if needle.is_empty() && partial {
+                tr!(app, "Bisher nichts gefunden, die Prüfung läuft noch.", "Nothing found yet, still checking.")
+            } else if needle.is_empty() && incomplete {
+                tr!(app, "Nichts gefunden, aber nicht alles konnte geprüft werden.", "Nothing found, but not everything could be checked.")
+            } else if needle.is_empty() {
                 tr!(app, "Nichts zu tun.", "Nothing to do.")
             } else {
                 tr!(app, "Keine Treffer.", "No matches.")
@@ -395,6 +400,10 @@ pub fn page(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
 }
 
 pub fn detail_panel(app: &mut App, ui: &mut Ui, p: &Palette) {
+    // A narrow window keeps the list; every action is in the row's menu as well.
+    if ui.ctx().content_rect().width() < 760.0 {
+        return;
+    }
     let module = app.page;
     let Some(item) = app.modules.get(&module).and_then(|s| {
         let id = s.focused.as_deref()?;

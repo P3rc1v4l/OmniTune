@@ -2,8 +2,8 @@
 //! Nothing on the PC changes here; the schedule and the restore point are saved at the end.
 use eframe::egui::{self, Align, Layout, RichText, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
-use omni_core::Module;
 use omni_core::settings::Frequency;
+use omni_core::{Lang, Module};
 
 use super::theme::{Palette, semi};
 use super::{App, SCAN_MODULES, settings, tr, widgets};
@@ -89,12 +89,36 @@ fn safety(app: &mut App, ui: &mut Ui, p: &Palette) {
     let mut frequency = app.machine.schedule.frequency;
     settings::frequency_choice(app, ui, &mut frequency);
     app.machine.schedule.frequency = frequency;
-    let note = if frequency == Frequency::Off {
-        tr!(app, "OmniTune tut nur etwas, wenn du es öffnest.", "OmniTune only does something when you open it.")
-    } else {
-        tr!(app, "Uhrzeit und Umfang stellst du unter Einstellungen, Wartung und Schutz ein.", "Set time and scope under Settings, Maintenance and safety.")
+    widgets::quiet(ui, p, plan(app));
+}
+
+/// What the chosen schedule will really do.
+fn plan(app: &App) -> String {
+    let s = &app.machine.schedule;
+    let de = app.lang == Lang::De;
+    let when = match s.frequency {
+        Frequency::Off => return tr!(app, "OmniTune tut nur etwas, wenn du es öffnest.", "OmniTune only does something when you open it.").into(),
+        Frequency::Daily => if de { "Täglich".to_string() } else { "Every day".to_string() },
+        Frequency::Weekly => {
+            let days = if de {
+                ["montags", "dienstags", "mittwochs", "donnerstags", "freitags", "samstags", "sonntags"]
+            } else {
+                ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]
+            };
+            let day = days[usize::from(s.weekday.min(6))];
+            if de { format!("Jeweils {day}") } else { format!("On {day}") }
+        }
+        Frequency::Monthly => if de { format!("Am {}. jedes Monats", s.day_of_month) } else { format!("On day {} of each month", s.day_of_month) },
     };
-    widgets::quiet(ui, p, note);
+    let work = match (s.install_updates, s.cleanup.is_empty()) {
+        (true, true) => tr!(app, "installiert OmniTune Updates. Gelöscht wird nichts.", "OmniTune installs updates. Nothing is deleted."),
+        (true, false) => tr!(app, "installiert OmniTune Updates und bereinigt die gewählten Kategorien.", "OmniTune installs updates and cleans the chosen categories."),
+        (false, false) => tr!(app, "bereinigt OmniTune die gewählten Kategorien.", "OmniTune cleans the chosen categories."),
+        (false, true) => tr!(app, "prüft OmniTune nur.", "OmniTune only checks."),
+    };
+    let at = if de { "um" } else { "at" };
+    let more = tr!(app, "Ändern: Einstellungen, Wartung und Schutz.", "Change it under Settings, Maintenance and safety.");
+    format!("{when} {at} {} {work} {more}", s.time)
 }
 
 fn finish(app: &mut App, keep_machine: bool) {

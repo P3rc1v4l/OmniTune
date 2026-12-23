@@ -41,17 +41,23 @@ fn size_of(items: &[&Item]) -> u64 {
 }
 
 pub fn health(app: &App, module: Module) -> Health {
-    let fresh = app.modules.get(&module).is_some_and(|s| s.result.is_some() && s.stale.is_none() && !s.scanning);
-    if !fresh {
+    let Some(state) = app.modules.get(&module).filter(|s| s.result.is_some() && s.stale.is_none()) else {
         return Health::Unknown;
-    }
+    };
     let open = match module {
         Module::Updates => !picked(app, module, Action::Update).is_empty(),
         Module::Cleanup => size_of(&picked(app, module, Action::Clean)) >= CLEANUP_WORTH,
         Module::Optimize => !picked(app, module, Action::Apply).is_empty(),
         _ => !flagged(app, module).is_empty(),
     };
-    if open { Health::Attention } else { Health::Good }
+    // What was found counts even while the rest is still being checked; "fine" needs everything.
+    if open {
+        Health::Attention
+    } else if state.scanning || state.partial || state.incomplete(module) {
+        Health::Unknown
+    } else {
+        Health::Good
+    }
 }
 
 pub struct Recommendation {
@@ -105,7 +111,7 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
         let critical = security.iter().any(|i| matches!(i.tag, Some((Severity::Critical, _))));
         out.push(Recommendation {
             module: Module::Security,
-            title: format!("{} {}", security.len(), tr!(app, "Sicherheitshinweise prüfen", "security findings to check")),
+            title: counted(security.len(), tr!(app, "Sicherheitshinweis prüfen", "security finding to check"), tr!(app, "Sicherheitshinweise prüfen", "security findings to check")),
             why: security[0].title.get(lang).to_string(),
             undo: tr!(app, "Nur ansehen", "Look only").into(),
             severity: if critical { Severity::Critical } else { Severity::Warn },
@@ -118,9 +124,14 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
     if !updates.is_empty() {
         out.push(Recommendation {
             module: Module::Updates,
-            title: format!("{} {}", updates.len(), tr!(app, "Updates installieren", "updates to install")),
+            title: counted(updates.len(), tr!(app, "Update installieren", "update to install"), tr!(app, "Updates installieren", "updates to install")),
             why: tr!(app, "Schließt Sicherheitslücken und behebt Fehler in Programmen und Treibern.", "Closes security holes and fixes bugs in apps and drivers.").into(),
-            undo: tr!(app, "Vorher Wiederherstellungspunkt", "Restore point first").into(),
+            undo: if app.saved_machine.restore_point {
+                tr!(app, "Vorher Wiederherstellungspunkt", "Restore point first")
+            } else {
+                tr!(app, "Ohne Wiederherstellungspunkt (abgeschaltet)", "No restore point (switched off)")
+            }
+            .into(),
             severity: Severity::Warn,
             lines: lines(app, Action::Update, &updates),
             jobs: vec![Job::Update { ids: ids(&updates) }],
@@ -145,7 +156,7 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
     if !tweaks.is_empty() {
         out.push(Recommendation {
             module: Module::Optimize,
-            title: format!("{} {}", tweaks.len(), tr!(app, "Windows-Einstellungen verbessern", "Windows settings to improve")),
+            title: counted(tweaks.len(), tr!(app, "Windows-Einstellung verbessern", "Windows setting to improve"), tr!(app, "Windows-Einstellungen verbessern", "Windows settings to improve")),
             why: tr!(app, "Weniger Werbung und Datensammeln, weniger Ablenkung, bessere Vorgaben für Spiele und Alltag.", "Less advertising and tracking, fewer distractions, better defaults for games and daily use.").into(),
             undo: tr!(app, "Jederzeit zurücknehmbar", "Can be undone any time").into(),
             severity: Severity::Neutral,
@@ -158,7 +169,7 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
     if !system.is_empty() {
         out.push(Recommendation {
             module: Module::System,
-            title: format!("{} {}", system.len(), tr!(app, "Punkte bremsen deinen PC", "things hold your PC back")),
+            title: counted(system.len(), tr!(app, "Punkt bremst deinen PC", "thing holds your PC back"), tr!(app, "Punkte bremsen deinen PC", "things hold your PC back")),
             why: system.iter().take(3).map(|i| i.title.get(lang)).collect::<Vec<_>>().join(" · "),
             undo: tr!(app, "Mit Anleitung", "With instructions").into(),
             severity: Severity::Warn,
@@ -188,7 +199,7 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
         out.push(Recommendation {
             module: Module::Settings,
             title: tr!(app, "Automatische Wartung einschalten", "Turn on scheduled maintenance").into(),
-            why: tr!(app, "OmniTune hält den PC dann von selbst aktuell und aufgeräumt.", "OmniTune then keeps the PC current and tidy by itself.").into(),
+            why: tr!(app, "OmniTune installiert Updates dann von selbst. Was dabei gelöscht wird, wählst du aus.", "OmniTune then installs updates by itself. What it deletes is your choice.").into(),
             undo: tr!(app, "Jederzeit abschaltbar", "Can be turned off any time").into(),
             severity: Severity::Neutral,
             jobs: Vec::new(),
@@ -199,6 +210,11 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
     let order = order(&app.user.goals);
     out.sort_by_key(|r| (r.severity != Severity::Critical, order.iter().position(|m| *m == r.module)));
     out
+}
+
+/// "1 update", "3 updates".
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn ask(app: &mut App, title: String, lines: Vec<String>, jobs: Vec<Job>) {
@@ -247,7 +263,7 @@ fn hero(app: &mut App, ui: &mut Ui, p: &Palette, found: &[Recommendation]) {
                 };
                 widgets::quiet(ui, p, note);
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let jobs: Vec<Job> = found.iter().flat_map(|r| r.jobs.clone()).collect();
                     let lines: Vec<String> = found.iter().flat_map(|r| r.lines.clone()).collect();
                     let label = format!("{}  {} ({})", icon::SPARKLE, tr!(app, "Alles Empfohlene ausführen", "Do everything recommended"), lines.len());
@@ -316,6 +332,15 @@ fn area(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
                     let at = s.stale.unwrap_or(0);
                     widgets::quiet(ui, p, format!("{} {}", tr!(app, "Stand", "As of"), app.age(at)));
                 }
+                Some(s) if s.partial && health(app, module) != Health::Attention => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0).color(p.signal));
+                        widgets::quiet(ui, p, tr!(app, "wird geprüft …", "checking …"));
+                    });
+                }
+                Some(s) if s.incomplete(module) && health(app, module) != Health::Attention => {
+                    widgets::pill(ui, p, Severity::Warn, tr!(app, "nicht vollständig geprüft", "not fully checked"));
+                }
                 Some(s) if s.result.is_some() => {
                     let (text, severity) = pages::finding(app, module, s);
                     widgets::pill(ui, p, severity, &text);
@@ -334,6 +359,70 @@ fn area(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
     }
 }
 
+/// What the jobs just started have done, in numbers.
+fn result_card(app: &mut App, ui: &mut Ui, p: &Palette) {
+    if app.running.is_some() || !app.queue.is_empty() || app.batch.is_empty() {
+        return;
+    }
+    let done = |s: Status| matches!(s, Status::Done | Status::DoneRebootRequired);
+    let count = |module: Module| app.batch.iter().filter(|b| b.module == module).flat_map(|b| &b.report.outcomes).filter(|o| done(o.status)).count();
+    let failed: Vec<String> = app
+        .batch
+        .iter()
+        .flat_map(|b| &b.report.outcomes)
+        .filter(|o| o.status == Status::Failed)
+        .map(|o| format!("{}: {}", o.title.get(app.lang), o.message.get(app.lang)))
+        .collect();
+    let bytes: u64 = app.batch.iter().map(|b| b.report.bytes_freed()).sum();
+    let reboot = app.batch.iter().any(|b| b.report.reboot_required());
+    let dry = app.batch.iter().all(|b| b.dry_run);
+    let mut facts = Vec::new();
+    for (n, label) in [
+        (count(Module::Updates), tr!(app, "Updates installiert", "Updates installed")),
+        (count(Module::Optimize), tr!(app, "Einstellungen geändert", "Settings changed")),
+        (count(Module::Programs), tr!(app, "Programme bearbeitet", "Apps processed")),
+        (count(Module::Startup), tr!(app, "Autostart geändert", "Startup changed")),
+    ] {
+        if n > 0 {
+            facts.push(format!("{label}: {n}"));
+        }
+    }
+    if bytes > 0 {
+        facts.push(format!("{} {}", format_bytes(bytes, app.lang), tr!(app, "freigeräumt", "freed")));
+    }
+    if reboot {
+        facts.push(tr!(app, "Neustart nötig", "restart needed").to_string());
+    }
+    let mut dismiss = false;
+    widgets::card(p).stroke(egui::Stroke::new(1.0, if failed.is_empty() { p.good } else { p.crit })).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let title = if dry {
+            tr!(app, "Probelauf fertig, nichts wurde geändert", "Dry run done, nothing was changed").to_string()
+        } else if failed.is_empty() {
+            tr!(app, "Fertig", "Done").to_string()
+        } else {
+            format!("{}: {}", tr!(app, "Fehlgeschlagen", "Failed"), failed.len())
+        };
+        widgets::title(ui, p, &title, 17.0);
+        if !facts.is_empty() {
+            ui.add(egui::Label::new(RichText::new(facts.join("  ·  ")).color(p.ink)).wrap());
+        }
+        for line in failed.iter().take(5) {
+            ui.add(egui::Label::new(RichText::new(line).color(p.crit)).wrap());
+        }
+        ui.horizontal(|ui| {
+            if ui.button(tr!(app, "Details im Verlauf", "Details in history")).clicked() {
+                app.open(Module::History);
+            }
+            dismiss = ui.button(tr!(app, "Ausblenden", "Dismiss")).clicked();
+        });
+    });
+    if dismiss {
+        app.batch.clear();
+    }
+    ui.add_space(10.0);
+}
+
 /// What the program has done for this PC, from the history.
 fn totals(app: &App) -> (u64, usize) {
     let done = |s: Status| matches!(s, Status::Done | Status::DoneRebootRequired);
@@ -346,6 +435,7 @@ fn totals(app: &App) -> (u64, usize) {
 pub fn page(app: &mut App, ui: &mut Ui, p: &Palette) {
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.set_max_width(ui.available_width().min(1000.0));
+        result_card(app, ui, p);
         let found = recommendations(app);
         hero(app, ui, p, &found);
         ui.add_space(14.0);

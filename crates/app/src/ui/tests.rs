@@ -188,6 +188,7 @@ fn busy_app(ctx: &eframe::egui::Context, module: Module) -> App {
         uninstalling: Vec::new(),
         scan_only: false,
         saving: None,
+        counted: false,
     });
     app
 }
@@ -426,5 +427,184 @@ fn assistant_lays_out_and_can_be_skipped() {
         h.get_by_label("Überspringen").click();
         h.run_steps(3);
         assert!(h.query_by_label("Überspringen").is_none());
+    }
+}
+
+#[test]
+fn unchecked_areas_never_count_as_fine() {
+    use super::start::{Health, health};
+    let mut app = busy_app(&Default::default(), Module::Updates);
+    let set = |app: &mut App, notes: Vec<(Severity, Text)>, partial: bool| {
+        let state = app.state(Module::Updates);
+        state.result = Some(ScanResult { items: Vec::new(), notes });
+        state.partial = partial;
+        state.scanning = partial;
+    };
+    set(&mut app, Vec::new(), false);
+    assert_eq!(health(&app, Module::Updates), Health::Good);
+    // The scan crashed, a source failed, only the fast sources answered.
+    for (notes, partial) in [
+        (vec![(Severity::Critical, Text::raw("x"))], false),
+        (vec![(Severity::Warn, Text::raw("offline"))], false),
+        (Vec::new(), true),
+    ] {
+        set(&mut app, notes, partial);
+        assert_eq!(health(&app, Module::Updates), Health::Unknown);
+    }
+}
+
+#[test]
+fn a_failure_stays_in_the_summary_after_later_jobs() {
+    let mut app = busy_app(&Default::default(), Module::Updates);
+    app.running.as_mut().unwrap().counted = true;
+    app.run(Job::Clean { ids: vec!["x".into()] });
+    let mut output = JobOutput::default();
+    output.report.push(Text::raw("Firefox"), Status::Failed, Text::raw("1603"));
+    // Not started for real: the queued job is only recorded as skipped.
+    app.handle(Msg::Done { seq: 1, output, not_started: false });
+    app.running = Some(Running { seq: 2, title: "y".into(), module: Module::Cleanup, fraction: None, step: String::new(), dry_run: true, cancelling: false, uninstalling: Vec::new(), scan_only: false, saving: None, counted: true });
+    let mut output = JobOutput::default();
+    output.report.push(Text::raw("Temp"), Status::Done, Text::default());
+    app.handle(Msg::Done { seq: 2, output, not_started: false });
+    assert_eq!(app.batch.len(), 2);
+    assert_eq!(app.batch[0].report.failed(), 1);
+}
+
+fn commands(h: &Harness<'_>) -> Vec<eframe::egui::ViewportCommand> {
+    h.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect()
+}
+
+#[test]
+fn the_own_window_frame_moves_resizes_and_stays_usable_under_a_dialog() {
+    use eframe::egui::{Event, Modifiers, PointerButton, ViewportCommand, pos2};
+    use egui_kittest::kittest::Queryable;
+    let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let mut h = harness(Module::Overview, ThemeChoice::Dark, [1240.0, 780.0], false);
+
+    // Dragging the title bar moves the window.
+    h.event(Event::PointerMoved(pos2(180.0, 20.0)));
+    h.event(press(pos2(180.0, 20.0), true));
+    h.step();
+    h.event(Event::PointerMoved(pos2(240.0, 60.0)));
+    h.step();
+    assert!(commands(&h).contains(&ViewportCommand::StartDrag), "{:?}", commands(&h));
+    h.event(press(pos2(240.0, 60.0), false));
+    h.run_steps(2);
+
+    // Pressing on an edge resizes it.
+    h.event(Event::PointerMoved(pos2(1.0, 400.0)));
+    h.step();
+    h.event(press(pos2(1.0, 400.0), true));
+    h.step();
+    assert!(commands(&h).iter().any(|c| matches!(c, ViewportCommand::BeginResize(_))), "{:?}", commands(&h));
+    h.event(press(pos2(1.0, 400.0), false));
+    h.run_steps(2);
+
+    // With a dialog open the window can still be minimised.
+    let mut app: Option<App> = None;
+    let mut h = Harness::builder().with_size(eframe::egui::vec2(1240.0, 780.0)).with_accessibility_check(false).build_ui(move |ui| match app.as_mut() {
+        None => {
+            theme::fonts(ui.ctx());
+            let mut a = App::new(ui.ctx(), false);
+            sample(&mut a, Module::Updates, ThemeChoice::Dark);
+            a.act(Module::Updates, Action::Update, vec!["Updates|0".into()]);
+            app = Some(a);
+        }
+        Some(a) => a.draw(ui),
+    });
+    h.run_steps(4);
+    let button = h.query_all_by_label("Minimieren").last().expect("button").rect().center();
+    h.event(Event::PointerMoved(button));
+    h.step();
+    h.event(press(button, true));
+    h.step();
+    h.event(press(button, false));
+    h.step();
+    assert!(commands(&h).contains(&ViewportCommand::Minimized(true)), "{:?}", commands(&h));
+}
+
+/// Narrow, scaled, English, dialogs and the search as pictures (see `snapshots`).
+#[test]
+fn more_snapshots() {
+    let Ok(dir) = std::env::var("OMNI_SNAPSHOT_DIR") else { return };
+    type Set = fn(&mut App);
+    let shots: [(&str, [f32; 2], Set); 16] = [
+        ("x-start-620", [900.0, 620.0], |_| {}),
+        ("x-start-scaled", [600.0, 413.0], |_| {}),
+        ("x-updates-scaled", [600.0, 413.0], |a| a.page = Module::Updates),
+        ("x-settings-scaled", [600.0, 413.0], |a| a.page = Module::Settings),
+        ("x-start-en", [1240.0, 780.0], |a| a.lang = Lang::En),
+        ("x-settings-en", [900.0, 620.0], |a| {
+            a.lang = Lang::En;
+            a.page = Module::Settings;
+        }),
+        ("x-behaviour", [1240.0, 780.0], |a| {
+            a.page = Module::Settings;
+            a.settings_tab = super::settings::Tab::Behaviour;
+        }),
+        ("x-updates-tab", [1240.0, 780.0], |a| {
+            a.page = Module::Settings;
+            a.settings_tab = super::settings::Tab::Updates;
+        }),
+        ("x-maintenance", [1240.0, 780.0], |a| {
+            a.page = Module::Settings;
+            a.settings_tab = super::settings::Tab::Maintenance;
+            a.machine.schedule.frequency = omni_core::settings::Frequency::Weekly;
+        }),
+        ("x-data", [900.0, 620.0], |a| {
+            a.page = Module::Settings;
+            a.settings_tab = super::settings::Tab::Data;
+        }),
+        ("x-about", [900.0, 620.0], |a| {
+            a.page = Module::Settings;
+            a.settings_tab = super::settings::Tab::About;
+        }),
+        ("x-search", [1240.0, 780.0], |a| a.search = "fire".into()),
+        ("x-confirm", [900.0, 620.0], |a| a.act(Module::Cleanup, Action::Clean, vec!["Cleanup|0".into()])),
+        ("x-result", [1240.0, 780.0], |a| {
+            let mut report = Report::default();
+            report.push(Text::raw("Firefox"), Status::Done, Text::default());
+            report.push(Text::raw("7-Zip"), Status::Failed, Text::raw("Fehler 1603"));
+            a.batch.push(super::Done { module: Module::Updates, dry_run: false, report });
+        }),
+        ("x-onboarding-look", [900.0, 620.0], |a| a.wizard = Some(super::onboarding::Wizard { step: 1 })),
+        ("x-onboarding-safety", [900.0, 620.0], |a| {
+            a.wizard = Some(super::onboarding::Wizard { step: 3 });
+            a.machine.schedule.frequency = omni_core::settings::Frequency::Weekly;
+        }),
+    ];
+    for (name, size, set) in shots {
+        let mut app: Option<App> = None;
+        let mut h = Harness::builder().with_size(eframe::egui::Vec2::from(size)).with_accessibility_check(false).wgpu().build_ui(move |ui| match app.as_mut() {
+            None => {
+                theme::fonts(ui.ctx());
+                let mut a = App::new(ui.ctx(), false);
+                sample(&mut a, Module::Overview, ThemeChoice::Light);
+                set(&mut a);
+                app = Some(a);
+            }
+            Some(a) => a.draw(ui),
+        });
+        h.run_steps(5);
+        h.render().expect("render").save(format!("{dir}/{name}.png")).expect("save");
+    }
+}
+
+/// All areas at once, as the program does on start. Run on request.
+#[test]
+#[ignore = "scans the machine it runs on"]
+fn live_parallel_scan() {
+    let started = std::time::Instant::now();
+    let threads: Vec<_> = SCAN_MODULES
+        .into_iter()
+        .map(|m| std::thread::spawn(move || (m, omni_sys::dispatch::scan(m, &omni_core::Ctx::silent()), std::time::Instant::now())))
+        .collect();
+    for t in threads {
+        let (m, r, at) = t.join().expect("scan");
+        println!("{m:?}: {} items after {:?}", r.items.len(), at - started);
+        for (s, n) in &r.notes {
+            println!("    {s:?}: {}", n.de);
+        }
+        assert!(!r.items.is_empty(), "{m:?}");
     }
 }
