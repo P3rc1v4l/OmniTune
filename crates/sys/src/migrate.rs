@@ -29,6 +29,25 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// 1.x cleanup category ids and what covers the same ground now.
+fn cleanup_ids(old: &str) -> &'static [&'static str] {
+    match old {
+        "temp" => &["temp-user", "temp-windows"],
+        "wucache" => &["windows-update"],
+        "docache" => &["delivery-optimization"],
+        "thumbs" => &["thumbnails"],
+        "wer" => &["error-reports"],
+        "shadercache" => &["shader-directx", "shader-nvidia", "shader-amd"],
+        "dumps" => &["crash-dumps"],
+        "appcache" => &["app-teams", "app-discord", "app-spotify", "app-steam", "app-vscode"],
+        "browsercache" => &["browser-chrome", "browser-edge", "browser-firefox", "browser-brave", "browser-opera"],
+        "recyclebin" => &["recycle-bin"],
+        "windowsold" => &["windows-old"],
+        "components" => &["component-store"],
+        _ => &[],
+    }
+}
+
 pub fn settings(config: &Value) -> (MachineSettings, UserSettings) {
     let mut m = MachineSettings::default();
     let mut u = UserSettings::default();
@@ -85,7 +104,7 @@ pub fn settings(config: &Value) -> (MachineSettings, UserSettings) {
     m.schedule.wake = flag(s, "WakeToRun", false);
     m.schedule.install_updates = !text(config, "ScheduleAction").eq_ignore_ascii_case("Check");
     if text(config, "CleanupSchedule") != "Off" && !text(config, "CleanupSchedule").is_empty() {
-        m.schedule.cleanup = strings(config, "CleanupIds");
+        m.schedule.cleanup = strings(config, "CleanupIds").iter().flat_map(|id| cleanup_ids(id).iter().map(|s| (*s).to_string())).collect();
     }
 
     u.language = match text(config, "Language") {
@@ -208,7 +227,7 @@ mod tests {
         assert_eq!(m.schedule.frequency, Frequency::Weekly);
         assert_eq!((m.schedule.weekday, m.schedule.time.as_str()), (4, "07:30"));
         assert!(!m.schedule.install_updates);
-        assert_eq!(m.schedule.cleanup, ["temp"]);
+        assert_eq!(m.schedule.cleanup, ["temp-user", "temp-windows"]);
         assert_eq!((u.language, u.theme, u.scale), (Some(Lang::En), ThemeChoice::Dark, 160));
     }
 
