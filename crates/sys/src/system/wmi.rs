@@ -202,7 +202,7 @@ mod tests {
     /// Exercises the method call path with a registry read, which changes nothing.
     #[test]
     fn class_method_call() {
-        let code = call(
+        let attempt = || call(
             r"root\default",
             "StdRegProv",
             "GetStringValue",
@@ -213,6 +213,15 @@ mod tests {
                 ("sValueName", Arg::Text("CurrentBuild")),
             ],
         );
+        // The WMI service of a fresh machine can drop a call (0x800706BE) while it starts up.
+        let mut code = attempt();
+        for _ in 0..4 {
+            if code.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            code = attempt();
+        }
         assert_eq!(code, Ok(0));
     }
 }
