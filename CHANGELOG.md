@@ -2,6 +2,12 @@
 
 Alle relevanten Änderungen an OmniTune (bis v1.7.0 „Update Center“, bis v1.2.0 „ALERION Update“). Format nach *Keep a Changelog*, Versionierung nach SemVer.
 
+## [2.0.1] - 2026-12-23
+### Security
+- ZIP-Bibliothek auf Version 9 angehoben; sie behebt sechs bekannte Sicherheitsmeldungen
+  (RUSTSEC-2026-0367, -0368, -0369, -0429, -0545, -0548). Betroffen waren das Entpacken von
+  App-Updates und ASUS-Treiberpaketen.
+
 ## [2.0.0] - 2026-12-23
 ### Changed
 - **Neuer Name: OmniTune.** Die App ist vollständig in Rust neu gebaut: ein Programm statt

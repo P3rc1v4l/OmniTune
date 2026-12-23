@@ -142,7 +142,7 @@ fn extract(archive: &Path, target: &Path) -> Result<(), String> {
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| text(&e))?;
         // Windows PowerShell writes backslashes into archives.
-        let name = entry.name().replace('\\', "/");
+        let name = entry.name().map_err(|e| text(&e))?.replace('\\', "/");
         let safe = !name.starts_with('/')
             && !name.contains(':')
             && name.split('/').all(|p| p != ".." && p != ".")

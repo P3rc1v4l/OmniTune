@@ -89,7 +89,7 @@ pub fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
     let mut total = 0u64;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-        let name = entry.name().to_string();
+        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
         let unsafe_entry = || format!("unsafe zip entry: {name}");
         let link = entry.unix_mode().is_some_and(|m| m & 0o170_000 == 0o120_000);
         // `..` is refused outright, even where it would stay inside the folder.

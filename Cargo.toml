@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/sys", "crates/app"]
 
 [workspace.package]
-version = "2.0.0"
+version = "2.0.1"
 edition = "2024"
 license = "LicenseRef-Proprietary"
 
@@ -16,7 +16,7 @@ regex = "1"
 sha2 = "0.10"
 walkdir = "2"
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip", "json"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 roxmltree = "0.21"
 windows = "0.62"
 windows-registry = "0.6"

@@ -1,6 +1,6 @@
 # OmniTune
 
-> Den eigenen Windows-PC aktuell, sauber und richtig eingestellt halten. · v2.0.0
+> Den eigenen Windows-PC aktuell, sauber und richtig eingestellt halten. · v2.0.1
 
 OmniTune (bis v1.7 „Update Center“) ist ein Werkzeug für Windows 10 und 11: Updates, Bereinigung,
 Windows-Einstellungen, Autostart, Programme und Sicherheit in einem Programm. Geschrieben in Rust,
