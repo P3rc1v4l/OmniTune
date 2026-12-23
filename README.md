@@ -11,7 +11,7 @@ ein einziges Programm, keine PowerShell-Oberfläche, kein Hintergrundprozess.
 | Weg | So geht's |
 |---|---|
 | **Setup** | Auf der [Release-Seite](https://github.com/P3rc1v4l/UpdateCenter/releases/latest) `OmniTune-Setup-vX.Y.Z.exe` laden, starten, Administrator-Abfrage bestätigen |
-| **Ein Befehl** | `irm https://raw.githubusercontent.com/P3rc1v4l/UpdateCenter/main/get.ps1 \| iex` |
+| **Ein Befehl** | `irm https://raw.githubusercontent.com/P3rc1v4l/UpdateCenter/main/get.ps1 \| iex` (sicherster Weg) |
 | **ZIP** | `UpdateCenter-vX.Y.Z.zip` entpacken, `Install.cmd` starten |
 
 Eine installierte 1.x-Version aktualisiert sich selbst auf OmniTune und übernimmt Einstellungen,

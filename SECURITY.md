@@ -10,10 +10,10 @@ Fixes are shipped as a new release, which installed copies can pick up through t
 
 | Area | Measure |
 |---|---|
-| Least privilege | The window runs without administrator rights. A separate elevated worker starts only when an action needs it |
+| Least privilege | The window runs without administrator rights. A separate elevated worker starts only when an action needs it, only from the installed copy, and ends after 20 idle minutes |
 | Worker channel | Named pipe with a random name; both ends check that the other side is the installed program. The worker accepts a fixed set of operations with validated ids, never commands or paths |
-| Elevated environment | Inherited environment variables that can inject code are removed; temporary files go to a protected folder |
-| Program and data folders | `Program Files\OmniTune` and `ProgramData\OmniTune` are writable by administrators only |
+| Elevated environment | The environment of an elevated process is rebuilt from values Windows reports; inherited variables are dropped. Temporary files go to a protected folder |
+| Program and data folders | `Program Files\OmniTune` and `ProgramData\OmniTune` are writable by administrators only. A folder planted there beforehand is moved aside, not reused |
 | Scheduled maintenance | Fixed command line; what it does comes from the protected settings |
 | External tools | Started by absolute path with an argument list, without a shell |
 | Downloads | HTTPS from fixed hosts only; SHA-256 or Authenticode signature checked before use |
@@ -25,5 +25,8 @@ Fixes are shipped as a new release, which installed copies can pick up through t
 - Releases are not code signed yet. The SHA-256 file lives in the same GitHub release as the package:
   it proves an intact download, not who published it. Protect the GitHub account with two-factor
   authentication.
+- Setup.exe and the ZIP are unpacked into the user's temporary folder before the administrator
+  prompt, as with most installers. Software already running as this user could change them there.
+  The one line command (`get.ps1`) downloads only after elevation and does not have this gap.
 - Software running as the same user can read what the window shows and change the appearance
   settings; it cannot make the elevated worker run anything outside its fixed operations.
