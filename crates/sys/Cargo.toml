@@ -49,6 +49,8 @@ features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Restore",
     "Win32_System_Wmi",
+    "Win32_System_TpmBaseServices",
+    "Win32_NetworkManagement_WindowsFirewall",
     "Win32_System_UpdateAgent",
     "Win32_System_TaskScheduler",
     "Win32_UI_Shell",

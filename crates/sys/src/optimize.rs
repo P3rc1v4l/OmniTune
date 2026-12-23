@@ -1,4 +1,251 @@
-use omni_core::{Ctx, Report, ScanResult};
-pub fn scan(_ctx: &Ctx) -> ScanResult { ScanResult::default() }
-pub fn apply(_ctx: &Ctx, _ids: &[String]) -> Report { Report::default() }
-pub fn revert(_ctx: &Ctx, _ids: &[String]) -> Report { Report::default() }
+//! "Optimise Windows settings": detect, apply, verify and exactly revert catalog tweaks.
+mod catalog;
+mod engine;
+pub(crate) mod native;
+
+use omni_core::{Action, Ctx, Item, Level, Report, ScanResult, Severity, Status, Text, t};
+
+use catalog::{Needs, Op, Requires, Risk, Tweak};
+use engine::{Env, Prior};
+
+fn windows_build(env: &Env) -> u32 {
+    env.machine
+        .key
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|k| k.get_string("CurrentBuildNumber"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Hidden when the build, the hardware or a missing service/task rules the tweak out.
+fn applicable(env: &Env, t: &Tweak, build: u32) -> bool {
+    if build < t.min_build || build > t.max_build {
+        return false;
+    }
+    let hardware = match t.requires {
+        Requires::Nothing => true,
+        Requires::ExistingValue => t.ops.first().is_some_and(|op| {
+            matches!(engine::read(env, op), Ok(Prior::Reg { value: Some(_), .. }))
+        }),
+        Requires::Hibernation => native::can_hibernate(),
+    };
+    hardware
+        && t.ops.iter().all(|op| match op {
+            Op::Service { name, .. } => matches!(native::service_start(name), Ok(Some(_))),
+            Op::TaskOff { folder, name } => matches!(native::task_enabled(folder, name), Ok(Some(_))),
+            Op::HighPerformancePlan => native::has_high_performance(),
+            _ => true,
+        })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum State {
+    On,
+    Off,
+    Partial,
+    Unknown,
+}
+
+fn detect(env: &Env, t: &Tweak) -> State {
+    let mut on = 0;
+    for op in &t.ops {
+        match engine::read(env, op) {
+            Ok(s) => on += usize::from(engine::is_on(op, &s)),
+            Err(_) => return State::Unknown,
+        }
+    }
+    match on {
+        0 => State::Off,
+        n if n == t.ops.len() => State::On,
+        _ => State::Partial,
+    }
+}
+
+fn needs_text(needs: Needs) -> Option<Text> {
+    match needs {
+        Needs::Nothing => None,
+        Needs::Explorer => Some(t!("Explorer neu starten", "Restart Explorer")),
+        Needs::SignOut => Some(t!("Ab- und wieder anmelden", "Sign out and in again")),
+        Needs::Restart => Some(t!("Windows neu starten", "Restart Windows")),
+    }
+}
+
+fn item(t: &Tweak, state: State, has_state: bool) -> Item {
+    let (risk_tag, risk) = match t.risk {
+        Risk::Low => (Severity::Good, t!("Geringes Risiko", "Low risk")),
+        Risk::Medium => (Severity::Warn, t!("Mittleres Risiko", "Medium risk")),
+    };
+    let current = match state {
+        State::On => t!("Angewendet", "Applied"),
+        State::Off => t!("Nicht angewendet", "Not applied"),
+        State::Partial => t!("Teilweise angewendet", "Partly applied"),
+        State::Unknown => t!("Nicht lesbar", "Not readable"),
+    };
+    let mut details = vec![
+        (t!("Erklärung", "Explanation"), t.explain.clone()),
+        (t!("Nebenwirkungen", "Side effects"), t.side_effects.clone()),
+        (t!("Risiko", "Risk"), risk.clone()),
+        (t!("Zustand", "State"), current),
+    ];
+    if let Some(n) = needs_text(t.needs) {
+        details.push((t!("Danach nötig", "Required afterwards"), n));
+    }
+    let mut actions = Vec::new();
+    if state != State::On {
+        actions.push(Action::Apply);
+    }
+    if state == State::On || (state == State::Partial && has_state) {
+        actions.push(Action::Revert);
+    }
+    Item {
+        id: t.id.into(),
+        group: t.group.title(),
+        title: t.title.clone(),
+        subtitle: t.explain.clone(),
+        details,
+        tag: Some((risk_tag, risk)),
+        selectable: state != State::Unknown,
+        preselect: t.recommended && t.risk == Risk::Low && matches!(state, State::Off | State::Partial),
+        on: (state != State::Unknown).then_some(state == State::On),
+        actions,
+        ..Item::default()
+    }
+}
+
+/// Read only.
+pub fn scan(ctx: &Ctx) -> ScanResult {
+    let env = Env::system();
+    let build = windows_build(&env);
+    let mut result = ScanResult::default();
+    for t in catalog::catalog() {
+        if ctx.cancelled() {
+            break;
+        }
+        if !applicable(&env, &t, build) {
+            continue;
+        }
+        let state = detect(&env, &t);
+        result.items.push(item(&t, state, env.has_state(&t)));
+    }
+    if env.user.is_none() {
+        result.notes.push((
+            Severity::Warn,
+            t!(
+                "Benutzereinstellungen nicht lesbar: angemeldeter Benutzer unbekannt.",
+                "User settings not readable: signed-in user unknown."
+            ),
+        ));
+    }
+    result
+}
+
+fn run(ctx: &Ctx, ids: &[String], reverting: bool) -> Report {
+    let env = Env::system();
+    let build = windows_build(&env);
+    let all = catalog::catalog();
+    let mut report = Report::default();
+    let mut needs = Vec::new();
+    for (index, id) in ids.iter().enumerate() {
+        let Some(tweak) = all.iter().find(|t| t.id == id) else {
+            let shown: String = id.chars().take(80).collect();
+            report.push(Text::raw(shown), Status::Failed, t!("Unbekannte Optimierung", "Unknown tweak"));
+            continue;
+        };
+        let title = tweak.title.clone();
+        if ctx.cancelled() {
+            report.push(title, Status::Cancelled, t!("Abgebrochen", "Cancelled"));
+            continue;
+        }
+        ctx.progress(index as f32 / ids.len() as f32, title.clone());
+        // Reverting is also offered for tweaks a newer build would hide.
+        if !reverting && !applicable(&env, tweak, build) {
+            report.push(title, Status::Skipped, t!("Auf diesem System nicht verfügbar", "Not available on this system"));
+            continue;
+        }
+        if !reverting && detect(&env, tweak) == State::On {
+            report.push(title, Status::Skipped, t!("Bereits angewendet", "Already applied"));
+            continue;
+        }
+        if ctx.dry_run {
+            let message = if reverting {
+                t!("Würde zurückgenommen", "Would be reverted")
+            } else {
+                t!("Würde angewendet", "Would be applied")
+            };
+            report.push(title, Status::Planned, message);
+            continue;
+        }
+        let done = if reverting { engine::revert(&env, tweak) } else { engine::apply(&env, tweak) };
+        match done {
+            Ok(()) => {
+                let status = if tweak.needs == Needs::Restart { Status::DoneRebootRequired } else { Status::Done };
+                let message = if reverting {
+                    t!("Zurückgenommen", "Reverted")
+                } else {
+                    t!("Angewendet", "Applied")
+                };
+                ctx.log(Level::Ok, Text::new(format!("{}: erledigt", title.de), format!("{}: done", title.en)));
+                if tweak.needs != Needs::Nothing && !needs.contains(&tweak.needs) {
+                    needs.push(tweak.needs);
+                }
+                report.push(title, status, message);
+            }
+            Err(e) => {
+                ctx.log(Level::Error, e.clone());
+                report.push(title, Status::Failed, e);
+            }
+        }
+    }
+    for n in needs {
+        if let Some(text) = needs_text(n) {
+            ctx.log(Level::Warn, text);
+        }
+    }
+    ctx.progress(1.0, t!("Fertig", "Done"));
+    report
+}
+
+pub fn apply(ctx: &Ctx, ids: &[String]) -> Report {
+    run(ctx, ids, false)
+}
+
+pub fn revert(ctx: &Ctx, ids: &[String]) -> Report {
+    run(ctx, ids, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_is_read_only_and_complete() {
+        let result = scan(&Ctx::silent());
+        assert!(result.items.len() > 40, "{}", result.items.len());
+        for i in &result.items {
+            assert!(!i.title.de.is_empty() && !i.actions.is_empty(), "{}", i.id);
+            assert!(!(i.preselect && i.on == Some(true)));
+        }
+    }
+
+    #[test]
+    fn dry_run_and_unknown_ids() {
+        let ctx = Ctx::new(|_| {}, Default::default(), true);
+        let r = apply(&ctx, &["explorer.file_extensions".into(), "nope".into()]);
+        assert!(matches!(r.outcomes[0].status, Status::Planned | Status::Skipped));
+        assert_eq!(r.outcomes[1].status, Status::Failed);
+        assert_eq!(revert(&ctx, &["explorer.file_extensions".into()]).outcomes[0].status, Status::Planned);
+    }
+
+    #[test]
+    fn every_catalog_op_can_be_located() {
+        for t in catalog::catalog() {
+            for op in &t.ops {
+                if let Op::Reg(r) = op {
+                    assert!(!r.key.starts_with('\\') && !r.key.ends_with('\\'), "{}", t.id);
+                    assert!(r.hive == catalog::Hive::User || !r.key.starts_with("HK"), "{}", t.id);
+                }
+            }
+        }
+    }
+}
