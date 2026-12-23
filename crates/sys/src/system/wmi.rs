@@ -1,4 +1,4 @@
-//! Minimal read only WMI query on its own thread, so the caller's COM apartment is not touched.
+//! Minimal WMI access on its own thread, so the caller's COM apartment is not touched.
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -9,15 +9,15 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::Wmi::{
-    IWbemClassObject, IWbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
-    WbemLocator,
+    IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
+    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WbemLocator,
 };
 use windows::core::{BSTR, HSTRING, PCWSTR};
 
 /// One row: the requested properties as text, in the order asked for.
 pub type Row = Vec<String>;
 
-fn read(namespace: &str, query: &str, properties: &[&str]) -> windows::core::Result<Vec<Row>> {
+fn connect(namespace: &str) -> windows::core::Result<IWbemServices> {
     let empty = BSTR::new();
     // SAFETY: COM is initialised on this thread by the caller; all arguments are owned values.
     unsafe {
@@ -41,6 +41,22 @@ fn read(namespace: &str, query: &str, properties: &[&str]) -> windows::core::Res
             None,
             EOAC_NONE,
         )?;
+        Ok(services)
+    }
+}
+
+fn property(object: &IWbemClassObject, name: &str) -> windows::core::Result<String> {
+    let mut value = VARIANT::default();
+    let name = HSTRING::from(name);
+    // SAFETY: NUL terminated name and a valid out variant.
+    unsafe { object.Get(PCWSTR(name.as_ptr()), 0, &mut value, None, None) }?;
+    Ok(value.to_string())
+}
+
+fn read(namespace: &str, query: &str, properties: &[&str]) -> windows::core::Result<Vec<Row>> {
+    let services = connect(namespace)?;
+    // SAFETY: owned strings; the enumerator fills at most one slot per call.
+    unsafe {
         let results = services.ExecQuery(
             &BSTR::from("WQL"),
             &BSTR::from(query),
@@ -53,14 +69,7 @@ fn read(namespace: &str, query: &str, properties: &[&str]) -> windows::core::Res
             let mut returned = 0u32;
             results.Next(5_000, &mut objects, &mut returned).ok()?;
             let Some(object) = objects[0].take().filter(|_| returned == 1) else { break };
-            let mut row = Row::new();
-            for name in properties {
-                let mut value = VARIANT::default();
-                let name = HSTRING::from(*name);
-                let got = object.Get(PCWSTR(name.as_ptr()), 0, &mut value, None, None);
-                row.push(if got.is_ok() { value.to_string() } else { String::new() });
-            }
-            rows.push(row);
+            rows.push(properties.iter().map(|p| property(&object, p).unwrap_or_default()).collect());
             if rows.len() >= 500 {
                 break;
             }
@@ -69,21 +78,123 @@ fn read(namespace: &str, query: &str, properties: &[&str]) -> windows::core::Res
     }
 }
 
+/// Argument of a class method.
+pub enum Arg {
+    Text(&'static str),
+    Number(i32),
+}
+
+fn invoke(
+    namespace: &str,
+    class: &str,
+    method: &str,
+    arguments: &[(&str, Arg)],
+) -> windows::core::Result<u32> {
+    let services = connect(namespace)?;
+    let missing = || windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+    let method_name = HSTRING::from(method);
+    // SAFETY: owned strings and valid out pointers throughout.
+    unsafe {
+        let mut definition = None;
+        services.GetObject(
+            &BSTR::from(class),
+            WBEM_GENERIC_FLAG_TYPE(0),
+            None,
+            Some(&mut definition),
+            None,
+        )?;
+        let mut signature = None;
+        definition.ok_or_else(missing)?.GetMethod(
+            PCWSTR(method_name.as_ptr()),
+            0,
+            &mut signature,
+            std::ptr::null_mut(),
+        )?;
+        let input = signature.ok_or_else(missing)?.SpawnInstance(0)?;
+        for (name, value) in arguments {
+            let name = HSTRING::from(*name);
+            let value = match value {
+                Arg::Text(s) => VARIANT::from(*s),
+                Arg::Number(n) => VARIANT::from(*n),
+            };
+            input.Put(PCWSTR(name.as_ptr()), 0, &value, 0)?;
+        }
+        let mut output = None;
+        services.ExecMethod(
+            &BSTR::from(class),
+            &BSTR::from(method),
+            WBEM_GENERIC_FLAG_TYPE(0),
+            None,
+            &input,
+            Some(&mut output),
+            None,
+        )?;
+        let output = output.ok_or_else(missing)?;
+        property(&output, "ReturnValue")?.parse().map_err(|_| missing())
+    }
+}
+
+/// Runs `work` on a fresh thread with its own COM apartment.
+fn on_thread<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: balanced initialise/uninitialise on a thread owned by this function.
+        unsafe {
+            if CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() {
+                let _ = tx.send(work());
+                CoUninitialize();
+            }
+        }
+    });
+    rx.recv_timeout(limit).ok()
+}
+
 /// `None` when WMI is unavailable, access is denied or it does not answer in time.
 pub fn query(
     namespace: &'static str,
     query: &'static str,
     properties: &'static [&'static str],
 ) -> Option<Vec<Row>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        // SAFETY: balanced initialise/uninitialise on a thread owned by this function.
-        unsafe {
-            if CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() {
-                let _ = tx.send(read(namespace, query, properties).ok());
-                CoUninitialize();
-            }
-        }
-    });
-    rx.recv_timeout(Duration::from_secs(15)).ok().flatten()
+    on_thread(Duration::from_secs(15), move || read(namespace, query, properties).ok()).flatten()
+}
+
+/// Calls a static method and returns its `ReturnValue`.
+pub fn call(
+    namespace: &'static str,
+    class: &'static str,
+    method: &'static str,
+    arguments: Vec<(&'static str, Arg)>,
+) -> Result<u32, String> {
+    on_thread(Duration::from_secs(600), move || {
+        invoke(namespace, class, method, &arguments).map_err(|e| {
+            let code = e.code().0;
+            format!("{code:#010x}")
+        })
+    })
+    .unwrap_or_else(|| Err("timeout".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Exercises the method call path with a registry read, which changes nothing.
+    #[test]
+    fn class_method_call() {
+        let code = call(
+            r"root\default",
+            "StdRegProv",
+            "GetStringValue",
+            vec![
+                // HKEY_LOCAL_MACHINE
+                ("hDefKey", Arg::Number(0x8000_0002_u32 as i32)),
+                ("sSubKeyName", Arg::Text(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")),
+                ("sValueName", Arg::Text("CurrentBuild")),
+            ],
+        );
+        assert_eq!(code, Ok(0));
+    }
 }

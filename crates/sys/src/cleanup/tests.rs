@@ -1,5 +1,8 @@
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use omni_core::Event;
 
 use super::testutil::{TempDir, junction};
 use super::*;
@@ -130,6 +133,45 @@ fn windows_old_and_update_cache_in_temp() {
     assert_eq!(r.bytes_freed(), 200);
     assert!(drive.join("Windows.old").exists() && !drive.join(r"Windows.old\Users").exists());
     assert!(t.path().join("victim/keep").exists());
+}
+
+#[test]
+fn progress_rises_and_never_goes_back() {
+    let t = TempDir::new("progress");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let ctx = Ctx::new(
+        move |e| {
+            if let Event::Progress { fraction: Some(f), .. } = e {
+                sink.lock().unwrap().push(f);
+            }
+        },
+        Cancel::default(),
+        false,
+    );
+    let profile = t.path().join(PROFILE);
+    file(&profile.join(r"Cache\a"));
+    file(&profile.join(r"Code Cache\b"));
+    file(&t.path().join(r"local\Temp\x"));
+    file(&t.path().join(r"local\npm-cache\_cacache\c"));
+    clean_in(&env(&t), &ctx, &ids(&["browser-chrome", "dev-npm"]));
+    let values = seen.lock().unwrap().clone();
+    assert!(values.windows(2).all(|w| w[0] <= w[1]), "{values:?}");
+    assert!(values.iter().any(|v| *v > 0.0 && *v < 0.5), "{values:?}");
+    assert!(values.iter().any(|v| *v > 0.5 && *v <= 1.0), "{values:?}");
+    assert_eq!(values.last(), Some(&1.0));
+}
+
+#[test]
+fn dry_run_cancelled_while_measuring() {
+    let t = TempDir::new("drycancel");
+    file(&t.path().join(PROFILE).join(r"Cache\a"));
+    let cancel = Cancel::default();
+    let stop = cancel.clone();
+    // The first progress event arrives after the cancel check and before measuring.
+    let ctx = Ctx::new(move |_| stop.cancel(), cancel, true);
+    let r = clean_in(&env(&t), &ctx, &ids(&["browser-chrome"]));
+    assert_eq!(r.outcomes[0].status, Status::Cancelled);
 }
 
 #[test]

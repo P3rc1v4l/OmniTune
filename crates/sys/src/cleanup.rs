@@ -189,7 +189,25 @@ impl Done {
     }
 }
 
-fn delete_folders(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> Done {
+/// The share of the whole run that belongs to one category.
+#[derive(Clone, Copy)]
+struct Span {
+    start: f32,
+    len: f32,
+}
+
+impl Span {
+    fn at(self, part: f32) -> f32 {
+        self.start + self.len * part.clamp(0.0, 1.0)
+    }
+}
+
+fn ratio(done: u64, planned: u64) -> f32 {
+    if planned == 0 { 0.0 } else { (done as f64 / planned as f64).min(1.0) as f32 }
+}
+
+fn delete_folders(env: &Env, ctx: &Ctx, category: &Category, span: Span) -> Done {
+    let planned_bytes = measure(category, &ctx.cancel).stats.bytes;
     let mut m = Measure::default();
     let mut last = Instant::now();
     let mut blocked = None;
@@ -210,7 +228,7 @@ fn delete_folders(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> D
                 let (de, en) = sized(before + s.bytes);
                 let title = &category.title;
                 ctx.progress(
-                    fraction,
+                    span.at(ratio(before + s.bytes, planned_bytes)),
                     Text::new(
                         format!("{}: {de} freigegeben", title.de),
                         format!("{}: {en} freed", title.en),
@@ -219,6 +237,7 @@ fn delete_folders(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> D
             }
         };
         m.record(walk(&p.base, &p.rel, p.rules, true, &ctx.cancel, &mut tick));
+        ctx.progress(span.at(ratio(m.stats.bytes, planned_bytes)), category.title.clone());
     }
     let (files, skipped) = (m.stats.files, m.stats.skipped);
     let (de, en) = sized(m.stats.bytes);
@@ -257,7 +276,7 @@ fn delete_folders(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> D
     Done { status, message, bytes: m.stats.bytes }
 }
 
-fn clean_update_cache(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> Done {
+fn clean_update_cache(env: &Env, ctx: &Ctx, category: &Category, span: Span) -> Done {
     let mut services = win::StoppedServices::default();
     if env.live {
         let busy = (env.processes)().is_none_or(|p| {
@@ -284,7 +303,7 @@ fn clean_update_cache(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) 
             }
         }
     }
-    delete_folders(env, ctx, category, fraction)
+    delete_folders(env, ctx, category, span)
 }
 
 /// Last percentage of a DISM progress bar such as `[=====     45.0%     ]`.
@@ -300,14 +319,15 @@ fn dism_percent(line: &str) -> Option<f32> {
     head[start..].replace(',', ".").parse::<f32>().ok().map(|v| v.clamp(0.0, 100.0))
 }
 
-fn clean_components(env: &Env, ctx: &Ctx, category: &Category) -> Done {
+fn clean_components(env: &Env, ctx: &Ctx, category: &Category, span: Span) -> Done {
     if !env.live {
         return Done::new(Status::Skipped, t!("nicht verfügbar", "not available"));
     }
     let windows = paths::windows_dir();
     let before = win::free_space(&windows);
     let step = category.title.clone();
-    ctx.progress(None, step.clone());
+    // DISM restarts its bar between phases; the overall one must not go back.
+    let mut highest = 0.0f32;
     // Interrupting component servicing is unsafe: no cancel, generous timeout.
     let run = proc::run(
         &paths::tool("Dism.exe"),
@@ -316,7 +336,8 @@ fn clean_components(env: &Env, ctx: &Ctx, category: &Category) -> Done {
         &Cancel::default(),
         |line| {
             if let Some(p) = dism_percent(line) {
-                ctx.progress(p / 100.0, step.clone());
+                highest = highest.max(p);
+                ctx.progress(span.at(highest / 100.0), step.clone());
             }
         },
     );
@@ -376,6 +397,9 @@ fn planned(env: &Env, ctx: &Ctx, category: &Category) -> Done {
         Kind::RecycleBin => env.live.then(win::recycle_bin).flatten().map(|b| b.0),
         _ => Some(measure(category, &ctx.cancel).stats.bytes),
     };
+    if ctx.cancelled() {
+        return Done::new(Status::Cancelled, t!("abgebrochen", "cancelled"));
+    }
     let message = match bytes {
         Some(b) => {
             let (de, en) = sized(b);
@@ -386,7 +410,7 @@ fn planned(env: &Env, ctx: &Ctx, category: &Category) -> Done {
     Done::new(Status::Planned, message)
 }
 
-fn clean_one(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> Done {
+fn clean_one(env: &Env, ctx: &Ctx, category: &Category, span: Span) -> Done {
     if ctx.dry_run {
         return planned(env, ctx, category);
     }
@@ -394,8 +418,8 @@ fn clean_one(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> Done {
         return Done::new(Status::Skipped, t!("{process} läuft", "{process} is running"));
     }
     match category.kind {
-        Kind::Folders => delete_folders(env, ctx, category, fraction),
-        Kind::UpdateCache => clean_update_cache(env, ctx, category, fraction),
+        Kind::Folders => delete_folders(env, ctx, category, span),
+        Kind::UpdateCache => clean_update_cache(env, ctx, category, span),
         Kind::WindowsOld => {
             let privileges = if env.live { win::Privileges::backup_restore() } else { None };
             if env.live && privileges.is_none() {
@@ -404,10 +428,10 @@ fn clean_one(env: &Env, ctx: &Ctx, category: &Category, fraction: f32) -> Done {
                     t!("Administratorrechte fehlen", "Administrator rights missing"),
                 );
             }
-            delete_folders(env, ctx, category, fraction)
+            delete_folders(env, ctx, category, span)
         }
         Kind::RecycleBin => clean_recycle_bin(env),
-        Kind::Components => clean_components(env, ctx, category),
+        Kind::Components => clean_components(env, ctx, category, span),
     }
 }
 
@@ -424,9 +448,9 @@ fn clean_in(env: &Env, ctx: &Ctx, ids: &[String]) -> Report {
             report.push(category.title.clone(), Status::Cancelled, t!("abgebrochen", "cancelled"));
             continue;
         }
-        let fraction = i as f32 / total as f32;
-        ctx.progress(fraction, category.title.clone());
-        let done = clean_one(env, ctx, category, fraction);
+        let span = Span { start: i as f32 / total as f32, len: 1.0 / total as f32 };
+        ctx.progress(span.start, category.title.clone());
+        let done = clean_one(env, ctx, category, span);
         let level = match done.status {
             Status::Failed => Level::Error,
             Status::Skipped | Status::Cancelled => Level::Warn,

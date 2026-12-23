@@ -59,7 +59,6 @@ features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_System_Ioctl",
-    "Win32_System_LibraryLoader",
     "Win32_System_Rpc",
     "Win32_System_Time",
     "Win32_NetworkManagement_Ndis",
