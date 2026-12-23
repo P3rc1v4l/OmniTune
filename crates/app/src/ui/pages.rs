@@ -57,7 +57,7 @@ pub fn badge(_app: &App, module: Module, state: &ModuleState) -> Option<String> 
     let n = match module {
         Module::Updates => count(state, |i| i.actions.contains(&Action::Update)),
         Module::Optimize => count(state, |i| i.preselect && i.on == Some(false)),
-        Module::Security => count(state, |i| matches!(i.tag, Some((Severity::Warn | Severity::Critical, _)))),
+        Module::Security | Module::System => count(state, |i| matches!(i.tag, Some((Severity::Warn | Severity::Critical, _)))),
         _ => 0,
     };
     (n > 0).then(|| n.to_string())

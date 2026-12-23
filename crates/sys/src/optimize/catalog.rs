@@ -634,6 +634,17 @@ fn gaming_energy() -> Vec<Tweak> {
             ],
         ).needs(Needs::SignOut),
         tweak(
+            "gaming.sticky_keys", Group::Gaming,
+            t!("Einrast- und Tastaturhilfe-Abfragen abschalten", "Turn off sticky keys prompts"),
+            t!("Fünfmal Umschalt oder langes Halten einer Taste öffnet kein Fenster mehr mitten im Spiel.", "Pressing Shift five times or holding a key no longer opens a dialog in the middle of a game."),
+            t!("Die Tastenkürzel zum Einschalten dieser Hilfen wirken nicht mehr; in den Einstellungen bleiben sie verfügbar.", "The shortcuts that turn these aids on no longer work; they remain available in Settings."),
+            vec![
+                cu_sz(r"Control Panel\Accessibility\StickyKeys", "Flags", "506", "510"),
+                cu_sz(r"Control Panel\Accessibility\Keyboard Response", "Flags", "122", "126"),
+                cu_sz(r"Control Panel\Accessibility\ToggleKeys", "Flags", "58", "62"),
+            ],
+        ).needs(Needs::SignOut),
+        tweak(
             "energy.hibernation", Group::Energy,
             t!("Ruhezustand abschalten", "Turn off hibernation"),
             t!("Löscht die Datei hiberfil.sys und gibt mehrere Gigabyte frei.", "Removes hiberfil.sys and frees several gigabytes."),

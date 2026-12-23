@@ -32,6 +32,7 @@ fn item(module: Module, n: usize) -> Item {
         selectable: listed,
         preselect: n % 3 != 2,
         on: toggles.then_some(n.is_multiple_of(3)),
+        changed: module == Module::Optimize && n.is_multiple_of(3),
         actions: match module {
             Module::Updates => vec![Action::Update, Action::Exclude],
             Module::Cleanup => vec![Action::Clean],

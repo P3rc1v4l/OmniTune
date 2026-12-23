@@ -7,6 +7,9 @@ use omni_core::{Action, Ctx, Item, Level, Report, ScanResult, Severity, Status, 
 
 use catalog::{Needs, Op, Requires, Risk, Tweak};
 use engine::{Env, Prior};
+
+use crate::system::{self, restore};
+use crate::store;
 pub use native::foreign_scan_text;
 
 fn windows_build(env: &Env) -> u32 {
@@ -35,7 +38,7 @@ fn applicable(env: &Env, t: &Tweak, build: u32) -> bool {
         && t.ops.iter().all(|op| match op {
             Op::Service { name, .. } => matches!(native::service_start(name), Ok(Some(_))),
             Op::TaskOff { folder, name } => matches!(native::task_enabled(folder, name), Ok(Some(_))),
-            Op::HighPerformancePlan => native::has_high_performance(),
+            Op::HighPerformancePlan => native::has_high_performance() && !system::needs_balanced_plan(),
             _ => true,
         })
 }
@@ -110,6 +113,7 @@ fn item(t: &Tweak, state: State, has_state: bool, can_revert: bool, offered: boo
         selectable: state != State::Unknown && !actions.is_empty(),
         preselect: offered && t.recommended && t.risk == Risk::Low && matches!(state, State::Off | State::Partial),
         on: (state != State::Unknown).then_some(state == State::On),
+        changed: has_state,
         actions,
         ..Item::default()
     }
@@ -151,6 +155,14 @@ fn run(ctx: &Ctx, ids: &[String], reverting: bool) -> Report {
     let all = catalog::catalog();
     let mut report = Report::default();
     let mut needs = Vec::new();
+    // One restore point for the whole batch, only when something is really going to change.
+    let changes = !reverting
+        && !ctx.dry_run
+        && !ctx.cancelled()
+        && all.iter().any(|t| ids.iter().any(|id| id == t.id) && applicable(&env, t, build) && detect(&env, t) != State::On);
+    if changes && store::machine_settings().restore_point {
+        restore_point(ctx, &mut report);
+    }
     for (index, id) in ids.iter().enumerate() {
         let Some(tweak) = all.iter().find(|t| t.id == id) else {
             let shown: String = id.chars().take(80).collect();
@@ -213,6 +225,32 @@ fn run(ctx: &Ctx, ids: &[String], reverting: bool) -> Report {
     }
     ctx.progress(1.0, t!("Fertig", "Done"));
     report
+}
+
+/// The tweaks still work without one: every previous value is stored by itself.
+fn restore_point(ctx: &Ctx, report: &mut Report) {
+    ctx.progress(None, t!("Wiederherstellungspunkt wird erstellt", "Creating restore point"));
+    let (status, message) = restore::create();
+    match status {
+        Status::Done => report.push(t!("Wiederherstellungspunkt", "Restore point"), status, message),
+        // A point of the last 24 hours exists, or Windows protection is off.
+        _ => ctx.log(Level::Warn, message),
+    }
+}
+
+pub fn revert_all(ctx: &Ctx) -> Report {
+    let env = Env::system();
+    let ids: Vec<String> = catalog::catalog().iter().filter(|t| env.has_state(t)).map(|t| t.id.to_string()).collect();
+    if ids.is_empty() {
+        let mut report = Report::default();
+        report.push(
+            t!("Alle Optimierungen zurücknehmen", "Revert all tweaks"),
+            Status::Skipped,
+            t!("Nichts zurückzunehmen", "Nothing to revert"),
+        );
+        return report;
+    }
+    revert(ctx, &ids)
 }
 
 pub fn apply(ctx: &Ctx, ids: &[String]) -> Report {

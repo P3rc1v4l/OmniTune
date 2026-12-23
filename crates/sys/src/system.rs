@@ -30,8 +30,11 @@ use windows_registry::{Key, LOCAL_MACHINE};
 
 use crate::{paths, proc};
 
-mod restore;
+mod checks;
+mod network;
+pub(crate) mod restore;
 pub(crate) mod wmi;
+pub(crate) use checks::needs_balanced_plan;
 
 /// Time of the last reading and (received, sent) bytes per interface.
 type NetSample = (Instant, HashMap<u64, (u64, u64)>);
@@ -481,6 +484,13 @@ fn state_items(items: &mut Vec<Item>) {
 
 pub fn status(ctx: &Ctx) -> ScanResult {
     let mut result = ScanResult::default();
+    if !ctx.cancelled() {
+        // First, because it is what can be acted on.
+        let windows = paths::windows_dir();
+        let disks = fixed_disks();
+        let system = disks.iter().find(|d| windows.to_string_lossy().to_uppercase().starts_with(&d.name.to_uppercase()));
+        checks::items(&mut result.items, system);
+    }
     device_items(&mut result.items);
     if !ctx.cancelled() {
         hardware_items(&mut result.items);
@@ -588,6 +598,8 @@ pub fn maintain(ctx: &Ctx, task: Maintenance) -> Report {
             trim(ctx, &mut report);
             return report;
         }
+        // Only measures, so it also runs in a dry run.
+        Maintenance::NetworkTest => return network::test(ctx),
         Maintenance::RestorePoint => t!("Wiederherstellungspunkt", "Restore point"),
         Maintenance::FlushDns => t!("DNS-Cache leeren", "Flush DNS cache"),
     };

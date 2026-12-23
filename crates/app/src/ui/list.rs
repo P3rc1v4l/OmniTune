@@ -107,6 +107,13 @@ fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
                     app.act(module, Action::Revert, revert);
                 }
             }
+            if module == Module::Optimize {
+                let changed = app.state(module).items().iter().any(|i| i.changed);
+                let help = tr!(app, "Stellt alles wieder her, was OmniTune geändert hat.", "Restores everything OmniTune has changed.");
+                if widgets::button(ui, tr!(app, "Alles zurücknehmen", "Undo all"), changed && !busy).on_hover_text(help).clicked() {
+                    app.confirm_undo_all();
+                }
+            }
             if ui.button(tr!(app, "Empfohlene", "Recommended")).clicked() {
                 let state = app.state(module);
                 state.selected = state.items().iter().filter(|i| i.preselect && i.selectable).map(|i| i.id.clone()).collect();
@@ -144,6 +151,7 @@ fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
                     (Maintenance::RestorePoint, tr!(app, "Wiederherstellungspunkt", "Restore point")),
                     (Maintenance::Trim, tr!(app, "SSD optimieren (TRIM)", "Optimize SSD (TRIM)")),
                     (Maintenance::FlushDns, tr!(app, "DNS-Cache leeren", "Flush DNS cache")),
+                    (Maintenance::NetworkTest, tr!(app, "Netzwerk testen", "Test network")),
                 ];
                 for (task, label) in tasks {
                     if widgets::button(ui, label, !busy).clicked() {

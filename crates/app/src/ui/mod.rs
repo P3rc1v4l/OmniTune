@@ -256,6 +256,18 @@ impl App {
             .map_or_else(|| id.to_string(), |i| i.title.get(self.lang).to_string())
     }
 
+    pub fn confirm_undo_all(&mut self) {
+        let lines = self.modules.get(&Module::Optimize).map_or_else(Vec::new, |s| {
+            s.items().iter().filter(|i| i.changed).map(|i| i.title.get(self.lang).to_string()).collect()
+        });
+        self.confirm = Some(Confirm {
+            title: tr!(self, "Alles zurücknehmen", "Undo all").into(),
+            lines,
+            jobs: vec![Job::RevertAllTweaks],
+            danger: false,
+        });
+    }
+
     /// Turns a row or toolbar action into a job, asking first when something gets removed or changed.
     pub fn act(&mut self, module: Module, action: Action, ids: Vec<String>) {
         if ids.is_empty() {

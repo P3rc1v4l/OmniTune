@@ -62,6 +62,9 @@ pub struct Item {
     pub preselect: bool,
     /// On/off state for startup entries and tweaks.
     pub on: Option<bool>,
+    /// This program changed it and holds the previous value.
+    #[serde(default)]
+    pub changed: bool,
     pub actions: Vec<Action>,
 }
 

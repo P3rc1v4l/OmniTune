@@ -2,6 +2,21 @@
 
 Alle relevanten Änderungen an OmniTune (bis v1.7.0 „Update Center“, bis v1.2.0 „ALERION Update“). Format nach *Keep a Changelog*, Versionierung nach SemVer.
 
+## [2.1.0] - 2026-12-23
+### Added
+- **Leistungs-Check** (Seite „System“): Bildwiederholrate unter dem Möglichen, Arbeitsspeicher unter
+  seinem Takt oder nur ein Riegel, Energiesparplan, volles oder langsames Systemlaufwerk, größte
+  Speicherverbraucher. Jeder Hinweis sagt, was zu tun ist; geändert wird nichts.
+- **Netzwerk testen**: Antwortzeit, Schwankung und Verlust.
+- **Alles zurücknehmen**: stellt alles wieder her, was OmniTune an Windows-Einstellungen geändert hat.
+- Vor geänderten Einstellungen wird ein Wiederherstellungspunkt angelegt (abschaltbar, derselbe
+  Schalter wie bei Updates).
+- Neue Optimierung: Einrast- und Tastaturhilfe-Abfragen abschalten.
+
+### Changed
+- Auf X3D-Prozessoren mit zwei Kernblöcken wird „Höchstleistung“ nicht mehr angeboten, weil Spiele
+  den Plan „Ausbalanciert“ für die Kerne mit 3D V-Cache brauchen.
+
 ## [2.0.2] - 2026-12-23
 ### Changed
 - Repository heißt jetzt `P3rc1v4l/OmniTune`, das Paket `OmniTune-vX.Y.Z.zip`. Die alten Paketnamen

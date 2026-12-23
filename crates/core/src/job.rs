@@ -33,6 +33,7 @@ pub enum Maintenance {
     RestorePoint,
     Trim,
     FlushDns,
+    NetworkTest,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,6 +51,8 @@ pub enum Job {
     AddStartup { name: String, path: String },
     ApplyTweaks { ids: Vec<String> },
     RevertTweaks { ids: Vec<String> },
+    /// Every tweak this program changed, from its stored previous values.
+    RevertAllTweaks,
     SecurityScan { kind: ScanKind },
     Maintain { task: Maintenance },
     SaveMachineSettings { settings: MachineSettings },

@@ -33,7 +33,7 @@ pub fn needs_admin(job: &Job) -> bool {
     match job {
         Job::AddStartup { .. } => false,
         Job::SetStartup { id, .. } | Job::RemoveStartup { id } => startup::needs_admin(id),
-        Job::Maintain { task: Maintenance::FlushDns } => false,
+        Job::Maintain { task: Maintenance::FlushDns | Maintenance::NetworkTest } => false,
         _ => true,
     }
 }
@@ -53,6 +53,7 @@ pub fn title(job: &Job) -> (Module, Text) {
         }
         Job::ApplyTweaks { .. } => (Module::Optimize, t!("Optimierungen anwenden", "Apply tweaks")),
         Job::RevertTweaks { .. } => (Module::Optimize, t!("Optimierungen zurücknehmen", "Revert tweaks")),
+        Job::RevertAllTweaks => (Module::Optimize, t!("Alle Optimierungen zurücknehmen", "Revert all tweaks")),
         Job::SecurityScan { .. } => (Module::Security, t!("Sicherheitsprüfung", "Security scan")),
         Job::Maintain { .. } => (Module::System, t!("Systemwartung", "Maintenance")),
         Job::SaveMachineSettings { .. } => (Module::Settings, t!("Einstellungen speichern", "Save settings")),
@@ -77,6 +78,7 @@ pub fn run(job: &Job, ctx: &Ctx) -> JobOutput {
         Job::AddStartup { name, path } => report(startup::add(ctx, name, path)),
         Job::ApplyTweaks { ids } => report(optimize::apply(ctx, ids)),
         Job::RevertTweaks { ids } => report(optimize::revert(ctx, ids)),
+        Job::RevertAllTweaks => report(optimize::revert_all(ctx)),
         Job::SecurityScan { kind } => report(security::run(ctx, *kind)),
         Job::Maintain { task } => report(system::maintain(ctx, *task)),
         Job::SaveMachineSettings { settings } => {
