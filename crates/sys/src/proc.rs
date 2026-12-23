@@ -72,30 +72,55 @@ impl Drop for JobHandle {
     }
 }
 
+/// Cuts raw output into lines at CR/LF. The encoding is decided once, from the first bytes:
+/// in UTF-16LE (sfc) a separator is a whole code unit, even when a read ends in the middle of it.
+#[derive(Default)]
+struct Splitter {
+    pending: Vec<u8>,
+    wide: Option<bool>,
+}
+
+impl Splitter {
+    fn push(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
+        self.pending.extend_from_slice(bytes);
+        if self.wide.is_none() && self.pending.len() >= 2 {
+            // A byte order mark or a NUL high byte: no 8 bit console tool starts like that.
+            self.wide = Some(self.pending.starts_with(&[0xFF, 0xFE]) || self.pending[1] == 0);
+        }
+        let mut lines = Vec::new();
+        let width = match self.wide {
+            Some(true) => 2,
+            Some(false) => 1,
+            None => return lines,
+        };
+        let separator = |u: &[u8]| matches!(u, [b'\n' | b'\r'] | [b'\n' | b'\r', 0]);
+        while let Some(n) = self.pending.chunks_exact(width).position(separator) {
+            let line: Vec<u8> = self.pending.drain(..(n + 1) * width).take(n * width).collect();
+            if !line.is_empty() {
+                lines.push(line);
+            }
+        }
+        lines
+    }
+}
+
 fn reader(mut r: impl Read + Send + 'static, tx: mpsc::Sender<Vec<u8>>) {
     std::thread::spawn(move || {
-        let mut pending: Vec<u8> = Vec::new();
+        let mut split = Splitter::default();
         let mut buf = [0u8; 4096];
         loop {
             let n = match r.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            pending.extend_from_slice(&buf[..n]);
-            // Split at CR/LF; for UTF-16 the following NUL belongs to the separator.
-            while let Some(pos) = pending.iter().position(|b| *b == b'\n' || *b == b'\r') {
-                let mut end = pos + 1;
-                if pending.get(end) == Some(&0) {
-                    end += 1;
-                }
-                let line: Vec<u8> = pending.drain(..end).take(pos).collect();
-                if !line.is_empty() && tx.send(line).is_err() {
+            for line in split.push(&buf[..n]) {
+                if tx.send(line).is_err() {
                     return;
                 }
             }
         }
-        if !pending.is_empty() {
-            let _ = tx.send(pending);
+        if !split.pending.is_empty() {
+            let _ = tx.send(split.pending);
         }
     });
 }
@@ -204,6 +229,18 @@ mod tests {
         )
         .unwrap();
         assert!(out.timed_out);
+    }
+
+    #[test]
+    fn utf16_lines_survive_any_read_boundary() {
+        let bytes: Vec<u8> =
+            "Prüfung\r\nfertig\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for size in 1..bytes.len() {
+            let mut split = Splitter::default();
+            let lines: Vec<String> =
+                bytes.chunks(size).flat_map(|c| split.push(c)).map(|l| decode(&l)).collect();
+            assert_eq!(lines, ["Prüfung", "fertig"], "chunk size {size}");
+        }
     }
 
     #[test]
