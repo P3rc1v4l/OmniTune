@@ -91,3 +91,35 @@ pub fn harden(dir: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Whether this process runs with administrator rights.
+pub fn is_elevated() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // SAFETY: token handle is closed; the output buffer matches the requested class.
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut info = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut info as *mut TOKEN_ELEVATION).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        let _ = CloseHandle(token);
+        ok.is_ok() && info.TokenIsElevated != 0
+    }
+}
+
+/// Windows display language, reduced to the two the app speaks.
+pub fn system_language() -> omni_core::Lang {
+    // SAFETY: no arguments, returns a language id.
+    let id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    if id & 0x3ff == 0x07 { omni_core::Lang::De } else { omni_core::Lang::En }
+}

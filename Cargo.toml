@@ -6,7 +6,6 @@ members = ["crates/core", "crates/sys", "crates/app"]
 version = "2.0.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/P3rc1v4l/UpdateCenter"
 
 [workspace.dependencies]
 omni-core = { path = "crates/core" }
@@ -18,8 +17,8 @@ sha2 = "0.10"
 walkdir = "2"
 ureq = { version = "3", default-features = false, features = ["native-tls", "gzip", "json"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
-windows = "0.61"
-windows-registry = "0.5"
+windows = "0.62"
+windows-registry = "0.6"
 
 [profile.release]
 opt-level = 3
