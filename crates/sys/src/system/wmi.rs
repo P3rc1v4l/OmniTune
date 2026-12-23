@@ -10,9 +10,19 @@ use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::Wmi::{
     IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
-    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WbemLocator,
+    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_GENERIC_FLAG_TYPE, WBEM_S_TIMEDOUT, WbemLocator,
 };
-use windows::core::{BSTR, HSTRING, PCWSTR};
+use windows::Win32::Foundation::ERROR_TIMEOUT;
+use windows::core::{BSTR, HRESULT, HSTRING, PCWSTR};
+
+/// Checks the result of one `Next` call. It reports running out of time with a success
+/// code, which must not pass for a complete (possibly empty) answer.
+pub(crate) fn next_row(status: HRESULT) -> windows::core::Result<()> {
+    if status.0 == WBEM_S_TIMEDOUT.0 {
+        return Err(ERROR_TIMEOUT.to_hresult().into());
+    }
+    status.ok()
+}
 
 /// One row: the requested properties as text, in the order asked for.
 pub type Row = Vec<String>;
@@ -67,7 +77,7 @@ fn read(namespace: &str, query: &str, properties: &[&str]) -> windows::core::Res
         loop {
             let mut objects: [Option<IWbemClassObject>; 1] = [None];
             let mut returned = 0u32;
-            results.Next(5_000, &mut objects, &mut returned).ok()?;
+            next_row(results.Next(5_000, &mut objects, &mut returned))?;
             let Some(object) = objects[0].take().filter(|_| returned == 1) else { break };
             rows.push(properties.iter().map(|p| property(&object, p).unwrap_or_default()).collect());
             if rows.len() >= 500 {
@@ -180,6 +190,14 @@ pub fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timeout_is_not_the_end_of_the_data() {
+        assert!(next_row(HRESULT(0)).is_ok());
+        assert!(next_row(HRESULT(1)).is_ok(), "WBEM_S_FALSE ends the enumeration");
+        assert!(next_row(HRESULT(WBEM_S_TIMEDOUT.0)).is_err());
+        assert!(next_row(HRESULT(-1)).is_err());
+    }
 
     /// Exercises the method call path with a registry read, which changes nothing.
     #[test]

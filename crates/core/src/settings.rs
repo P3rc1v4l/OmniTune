@@ -55,6 +55,9 @@ pub enum Frequency {
     Monthly,
 }
 
+/// Cleanup ids that cannot be undone and therefore always need a person in front of the screen.
+pub const NEVER_UNATTENDED: [&str; 2] = ["windows-old", "recycle-bin"];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Schedule {
@@ -131,8 +134,22 @@ impl MachineSettings {
         }
         self.excluded.retain(|s| crate::util::valid_item_id(s));
         self.excluded.truncate(2000);
-        self.schedule.cleanup.retain(|s| crate::util::valid_item_id(s));
+        self.schedule
+            .cleanup
+            .retain(|s| crate::util::valid_item_id(s) && !NEVER_UNATTENDED.contains(&s.as_str()));
         self.schedule.cleanup.truncate(100);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn irreversible_cleanups_never_stay_in_the_schedule() {
+        let mut s = MachineSettings::default();
+        s.schedule.cleanup = ["windows-old", "temp-user", "recycle-bin", "gone-category"].map(String::from).to_vec();
+        assert_eq!(s.sanitized().schedule.cleanup, ["temp-user", "gone-category"]);
     }
 }

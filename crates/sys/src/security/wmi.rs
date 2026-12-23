@@ -131,7 +131,7 @@ pub fn query(namespace: &str, wql: &str) -> Result<Vec<Row>, windows::core::Erro
         while out.len() < 500 {
             let mut one = [None];
             let mut got = 0u32;
-            rows.Next(TIMEOUT_MS, &mut one, &mut got).ok()?;
+            crate::system::wmi::next_row(rows.Next(TIMEOUT_MS, &mut one, &mut got))?;
             match one[0].take() {
                 Some(o) if got == 1 => out.push(Row(o)),
                 _ => break,

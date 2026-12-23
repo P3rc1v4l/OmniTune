@@ -1,7 +1,7 @@
 //! Non registry targets (services, scheduled tasks, power) and questions about the process token.
 use std::time::Duration;
 
-use omni_core::Cancel;
+use omni_core::{Cancel, Text, t};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, VARIANT_BOOL};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
@@ -86,6 +86,29 @@ fn token_sid(token: &Handle) -> Option<String> {
         LocalFree(Some(HLOCAL(text.0.cast())));
         sid
     }
+}
+
+/// SID of the account this process runs as.
+pub fn own_sid() -> Option<String> {
+    token_sid(&own_token()?)
+}
+
+fn differs(elevated: bool, own: Option<&str>, desktop: Option<&str>) -> bool {
+    elevated && (own.is_none() || own != desktop)
+}
+
+/// This elevated process belongs to another account than the desktop (a standard user entered an
+/// administrator's credentials), or that cannot be ruled out. Temp folders, HKCU, the recycle bin
+/// and Store packages are then the administrator's, not the ones of the person asking.
+pub fn foreign_account() -> bool {
+    is_elevated() && differs(true, own_sid().as_deref(), desktop_user_sid().as_deref())
+}
+
+pub fn foreign_text() -> Text {
+    t!(
+        "Nicht ausgeführt: Der Administrator ist ein anderes Konto als der angemeldete Benutzer. Der Vorgang hätte dessen Daten getroffen, nicht deine.",
+        "Not run: the administrator is a different account than the signed-in user. It would have affected that account's data, not yours."
+    )
 }
 
 /// SID of the user who owns the desktop (the shell process). An elevated worker started with
@@ -301,4 +324,24 @@ pub fn has_high_performance() -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_account_rule() {
+        assert!(!differs(false, Some("a"), Some("b")));
+        assert!(!differs(true, Some("a"), Some("a")));
+        assert!(differs(true, Some("a"), Some("b")));
+        assert!(differs(true, Some("a"), None));
+        assert!(differs(true, None, None));
+        assert!(own_sid().unwrap().starts_with("S-1-"));
+    }
+
+    #[test]
+    fn missing_task_is_not_an_error() {
+        assert_eq!(task_enabled("\\OmniTuneTestMissing", "x"), Ok(None));
+    }
 }

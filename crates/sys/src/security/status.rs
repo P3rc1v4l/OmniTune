@@ -338,12 +338,18 @@ fn smartscreen() -> Check {
     on()
 }
 
+fn hvci(enabled: Option<u32>) -> Check {
+    match enabled {
+        Some(1) => on(),
+        Some(_) => warn(t!("Ausgeschaltet", "Off"), "windowsdefender://coreisolation"),
+        // Missing or unreadable says nothing about the real state.
+        None => unknown(),
+    }
+}
+
 fn memory_integrity() -> Check {
     let path = r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity";
-    match dword(LOCAL_MACHINE, path, "Enabled") {
-        Some(1) => on(),
-        _ => warn(t!("Ausgeschaltet", "Off"), "windowsdefender://coreisolation"),
-    }
+    hvci(dword(LOCAL_MACHINE, path, "Enabled"))
 }
 
 fn smb1() -> Check {
@@ -558,4 +564,16 @@ pub fn collect(ctx: &Ctx) -> ScanResult {
         result.notes.push((Severity::Warn, t!("Prüfung abgebrochen", "Check cancelled")));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_memory_integrity_is_no_warning() {
+        assert_eq!(hvci(Some(1)).0, Severity::Good);
+        assert_eq!(hvci(Some(0)).0, Severity::Warn);
+        assert_eq!(hvci(None).0, Severity::Neutral);
+    }
 }

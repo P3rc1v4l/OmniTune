@@ -31,7 +31,7 @@ use windows_registry::{Key, LOCAL_MACHINE};
 use crate::{paths, proc};
 
 mod restore;
-mod wmi;
+pub(crate) mod wmi;
 
 /// Time of the last reading and (received, sent) bytes per interface.
 type NetSample = (Instant, HashMap<u64, (u64, u64)>);

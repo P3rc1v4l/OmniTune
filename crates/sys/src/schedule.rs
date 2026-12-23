@@ -2,46 +2,26 @@
 //! machine settings.
 use std::time::Duration;
 
-use omni_core::Cancel;
+use omni_core::{Cancel, Text, t};
 use omni_core::product::{EXE, TASK_FOLDER};
 use omni_core::settings::{Frequency, MachineSettings, Schedule};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
-use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::core::PWSTR;
 
+use crate::optimize::native;
 use crate::{paths, proc};
 
+const TASK: &str = "Wartung";
+
 pub fn task_name() -> String {
-    format!("{TASK_FOLDER}\\Wartung")
+    format!("{TASK_FOLDER}\\{TASK}")
 }
 
-fn current_user_sid() -> Result<String, String> {
-    // SAFETY: buffer is large enough for TOKEN_USER plus SID and 8 byte aligned; handles and the
-    // returned string are released.
-    unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).map_err(|e| e.message())?;
-        let mut buf = [0u64; 32];
-        let mut len = 0u32;
-        let read = GetTokenInformation(
-            token,
-            TokenUser,
-            Some(buf.as_mut_ptr().cast()),
-            size_of_val(&buf) as u32,
-            &mut len,
-        );
-        let _ = CloseHandle(token);
-        read.map_err(|e| e.message())?;
-        let user = &*buf.as_ptr().cast::<TOKEN_USER>();
-        let mut s = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut s).map_err(|e| e.message())?;
-        let out = s.to_string().map_err(|e| e.to_string());
-        LocalFree(Some(HLOCAL(s.0.cast())));
-        out
-    }
+/// The task runs for the person at the desktop, who may not be the administrator whose
+/// credentials started this process. Without a desktop (silent installation) it is this account.
+fn task_user() -> Result<String, Text> {
+    native::desktop_user_sid()
+        .or_else(native::own_sid)
+        .ok_or_else(|| t!("Benutzer nicht feststellbar", "Cannot determine the user"))
 }
 
 fn xml_escape(s: &str) -> String {
@@ -97,35 +77,60 @@ pub fn task_xml(s: &Schedule, user_sid: &str, exe: &str, start: &str) -> String 
     )
 }
 
-/// Creates, replaces or removes the task. Needs administrator rights.
-pub fn apply(settings: &MachineSettings) -> Result<(), String> {
+/// `present`: whether the task still exists after the attempt to delete it.
+fn deleted(present: Result<bool, String>) -> Result<(), Text> {
+    match present {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(t!(
+            "Die geplante Aufgabe ließ sich nicht löschen",
+            "The scheduled task could not be deleted"
+        )),
+        Err(e) => Err(t!(
+            "Nicht prüfbar, ob die geplante Aufgabe gelöscht ist: {e}",
+            "Cannot check whether the scheduled task is deleted: {e}"
+        )),
+    }
+}
+
+/// Creates, replaces or removes the task. Needs administrator rights. Returns a hint for the user
+/// if there is one.
+pub fn apply(settings: &MachineSettings) -> Result<Option<Text>, Text> {
+    let raw = |e: std::io::Error| Text::raw(e.to_string());
     let schtasks = paths::tool("schtasks.exe");
     let name = task_name();
     let run = |args: &[&str]| {
-        proc::run(&schtasks, args, Duration::from_secs(60), &Cancel::default(), |_| {})
-            .map_err(|e| e.to_string())
+        proc::run(&schtasks, args, Duration::from_secs(60), &Cancel::default(), |_| {}).map_err(raw)
     };
     if settings.schedule.frequency == Frequency::Off {
-        // Not being there is fine.
+        // The exit code is the same for "not there" and "refused": look afterwards.
         run(&["/delete", "/tn", &name, "/f"])?;
-        return Ok(());
+        return deleted(native::task_enabled(TASK_FOLDER, TASK).map(|t| t.is_some())).map(|()| None);
     }
     let exe = paths::install_dir().join(EXE);
     if !exe.is_file() {
-        return Err("OmniTune ist nicht installiert / is not installed".into());
+        return Err(t!("OmniTune ist nicht installiert", "OmniTune is not installed"));
     }
     // SAFETY: GetLocalTime only returns a value.
     let now = unsafe { GetLocalTime() };
     let start = format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
-    let xml = task_xml(&settings.schedule, &current_user_sid()?, &exe.to_string_lossy(), &start);
+    let xml = task_xml(&settings.schedule, &task_user()?, &exe.to_string_lossy(), &start);
     let file = paths::machine_data().join("task.xml");
     let bytes: Vec<u8> =
         std::iter::once(0xfeff_u16).chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
-    std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&file, bytes).map_err(raw)?;
     let out = run(&["/create", "/tn", &name, "/xml", &file.to_string_lossy(), "/f"]);
     let _ = std::fs::remove_file(&file);
     let out = out?;
-    if out.ok() { Ok(()) } else { Err(out.last_line().to_string()) }
+    if !out.ok() {
+        return Err(Text::raw(out.last_line()));
+    }
+    // "Highest available" is no administrator token for a standard account.
+    Ok(native::foreign_account().then(|| {
+        t!(
+            "Die geplante Wartung läuft nur, wenn das angemeldete Konto selbst Administrator ist.",
+            "Scheduled maintenance only runs if the signed-in account is an administrator itself."
+        )
+    }))
 }
 
 #[cfg(test)]
@@ -144,6 +149,13 @@ mod tests {
 
     #[test]
     fn sid_is_readable() {
-        assert!(current_user_sid().unwrap().starts_with("S-1-"));
+        assert!(task_user().unwrap().starts_with("S-1-"));
+    }
+
+    #[test]
+    fn a_task_that_survives_deletion_is_an_error() {
+        assert!(deleted(Ok(false)).is_ok());
+        assert!(deleted(Ok(true)).is_err());
+        assert!(deleted(Err("x".into())).is_err());
     }
 }
