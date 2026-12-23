@@ -1,26 +1,42 @@
 name: Runs aufräumen
 
-# Löscht täglich alle abgeschlossenen Workflow-Runs, die älter als 1 Tag sind.
+# Löscht abgeschlossene Workflow-Runs, die älter als 12 Stunden sind, und jeden früheren
+# Lauf dieses Workflows. Es bleibt höchstens ein Aufräum-Lauf stehen: den laufenden kann
+# GitHub nicht löschen, das erledigt der nächste. Start nur per Zeitplan oder von Hand,
+# nie durch andere Läufe, deshalb kann sich nichts selbst anstoßen.
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 permissions:
   actions: write
 
+concurrency:
+  group: runs-aufraeumen
+
 jobs:
   aufraeumen:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Alte Runs löschen
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
+          SELF: .github/workflows/runs-aufraeumen.yml
         run: |
-          cutoff=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
-          gh api --paginate "repos/$REPO/actions/runs?per_page=100" \
-            --jq ".workflow_runs[] | select(.created_at < \"$cutoff\") | select(.status == \"completed\") | .id" |
-          while read -r id; do
-            gh api -X DELETE "repos/$REPO/actions/runs/$id" && echo "gelöscht: $id"
+          export CUTOFF=$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          # Erst alle Seiten lesen, dann löschen: sonst verschieben sich die Seiten.
+          ids=$(gh api --paginate "repos/$REPO/actions/runs?per_page=100" \
+            --jq '.workflow_runs[]
+                  | select(.status == "completed")
+                  | select(.path == env.SELF or .created_at < env.CUTOFF)
+                  | .id')
+          for id in $ids; do
+            if gh api -X DELETE "repos/$REPO/actions/runs/$id"; then
+              echo "gelöscht: $id"
+            else
+              echo "::warning::Run $id ließ sich nicht löschen"
+            fi
           done
