@@ -26,6 +26,12 @@ jobs:
         shell: pwsh
         run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
 
+      # Keeps the compiled dependencies between runs. Only runs on main write the cache, so a
+      # pull request cannot put anything into the builds that get released.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Tests
         run: cargo test --workspace --locked
 
