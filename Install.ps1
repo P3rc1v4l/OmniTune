@@ -93,7 +93,7 @@ if ($running.Count) { Start-Sleep -Seconds 1 }
 # ------------------------------------------------------------------ copy next to the target, then swap
 foreach ($d in @($staged, $backup)) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
 New-Item -ItemType Directory -Path $staged | Out-Null
-foreach ($item in @('OmniTune.exe', 'VERSION', 'Uninstall.ps1', 'Install.ps1', 'LICENSE', 'README.md', 'CHANGELOG.md')) {
+foreach ($item in @('OmniTune.exe', 'VERSION', 'Uninstall.ps1', 'Install.ps1', 'LICENSE', 'THIRD_PARTY_LICENSES.txt', 'README.md', 'CHANGELOG.md')) {
     $from = Join-Path $here $item
     if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $staged $item) -Force }
 }

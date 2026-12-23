@@ -1,4 +1,4 @@
-# Update Center – Public Roadmap
+# OmniTune – Public Roadmap
 
 > This file feeds the `#roadmap` channel on the ALERION Studios Discord server.
 > ⚠️ PUBLIC — keine Security/Infra/Kosten-Interna. Nur Feature-Ankündigungen.
@@ -7,18 +7,19 @@
 
 ## 🚀 Coming Soon
 - Signierte Releases (kein SmartScreen-Hinweis mehr)
-- Scoop- und PowerShell-Modul-Updates
+- Neues Logo
 
 ## 📋 Planned
+- Hinweise, wenn neue Updates da sind
+- Neustart zur Wunschzeit
 - Mehr Hersteller-Treiber (MSI, Gigabyte, Acer)
-- Update-Verlauf als Diagramm
-- Export/Import der Einstellungen
+- Export und Import der Einstellungen
 
 ## ✅ Recently Shipped
-- v1.7.0: Neues ruhiges Design, hell und dunkel (oder wie Windows)
-- v1.6.0: ASUS-Treiber automatisch, Scans mit Live-Protokoll
-- v1.6.0: Neue Übersicht, Rechtsklick-Menüs
-- v1.5.1: App-Update zuverlässig, Verlauf kopierbar
+- v2.0.0: Aus Update Center wird OmniTune, komplett neu in Rust
+- v2.0.0: Windows-Einstellungen optimieren, jederzeit zurücknehmbar
+- v2.0.0: Neue, schnelle Oberfläche mit Probelauf
+- v1.7.0: Ruhiges Design in Hell und Dunkel
 
 ---
 <!--

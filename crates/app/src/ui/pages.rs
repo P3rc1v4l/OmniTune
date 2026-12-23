@@ -474,7 +474,7 @@ pub fn settings(app: &mut App, ui: &mut Ui, p: &Palette) {
                     ui.selectable_value(&mut user.start_page, m, label);
                 }
             });
-            widgets::quiet(ui, p, format!("{} {} · © Luka Kalinka · MIT", omni_core::product::NAME, omni_core::product::VERSION));
+            widgets::quiet(ui, p, format!("{} {} · © Luka Kalinka, ALERION Studios", omni_core::product::NAME, omni_core::product::VERSION));
             ui.hyperlink_to(tr!(app, "Quelltext und Hilfe auf GitHub", "Source and help on GitHub"), format!("https://github.com/{}", omni_core::product::REPO));
         });
 

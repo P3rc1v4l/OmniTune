@@ -22,7 +22,7 @@ $stage = Join-Path $OutDir 'stage'
 Remove-Item -LiteralPath $OutDir -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path (Join-Path $stage 'src') -Force | Out-Null
 Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'OmniTune.exe')
-foreach ($f in 'VERSION', 'Install.ps1', 'Uninstall.ps1', 'Install.cmd', 'LICENSE', 'README.md', 'CHANGELOG.md') {
+foreach ($f in 'VERSION', 'Install.ps1', 'Uninstall.ps1', 'Install.cmd', 'LICENSE', 'THIRD_PARTY_LICENSES.txt', 'README.md', 'CHANGELOG.md') {
     Copy-Item -LiteralPath (Join-Path $root $f) -Destination (Join-Path $stage $f)
 }
 Copy-Item -LiteralPath (Join-Path $root 'packaging\legacy\UpdateEngine.ps1') -Destination (Join-Path $stage 'src\UpdateEngine.ps1')

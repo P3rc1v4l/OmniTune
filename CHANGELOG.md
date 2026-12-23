@@ -1,6 +1,29 @@
 # Changelog
 
-Alle relevanten Änderungen an Update Center (bis v1.2.0 „ALERION Update“). Format nach *Keep a Changelog*, Versionierung nach SemVer.
+Alle relevanten Änderungen an OmniTune (bis v1.7.0 „Update Center“, bis v1.2.0 „ALERION Update“). Format nach *Keep a Changelog*, Versionierung nach SemVer.
+
+## [2.0.0] - 2026-12-23
+### Changed
+- **Neuer Name: OmniTune.** Die App ist vollständig in Rust neu gebaut: ein Programm statt
+  PowerShell-Skripten, sofort startklar, ohne Hintergrundprozess.
+- **Neue Oberfläche** mit Seitenleiste, Suche, Detailspalte und Statusleiste.
+- Das Fenster läuft **ohne Administratorrechte**; eine Abfrage erscheint erst, wenn eine Aktion sie braucht.
+- Installation nach `C:\Program Files\OmniTune`. Einstellungen, Ausschlüsse, Zeitplan und Verlauf
+  aus 1.x werden übernommen.
+
+### Added
+- **Optimierung**: rund 60 Windows-Einstellungen mit Risiko, Nebenwirkung und exaktem Zurücknehmen.
+- **System**: Geräte- und Laufwerksdaten, Wiederherstellungspunkt, TRIM, DNS-Cache.
+- **Probelauf** für alle Aktionen.
+- Bereinigung mit Größenangabe und mehr Bereichen, unter anderem Entwickler-Caches.
+
+### Removed
+- Hintergrundsuche mit Benachrichtigungen und Infobereich-Symbol.
+- Automatischer Neustart (Nachfragen, sofort, zu fester Uhrzeit). Ein nötiger Neustart wird gemeldet.
+- Pausieren laufender Vorgänge (Abbrechen bleibt).
+- Priorität je Programm, „Was ist neu?“, automatisches Schließen geöffneter Programme.
+- HTML-Berichte (der Verlauf lässt sich kopieren).
+- Das bisherige Logo.
 
 ## [1.7.0] - 2026-12-10
 ### Changed

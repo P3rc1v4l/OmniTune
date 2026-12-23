@@ -5,7 +5,7 @@ members = ["crates/core", "crates/sys", "crates/app"]
 [workspace.package]
 version = "2.0.0"
 edition = "2024"
-license = "MIT"
+license = "LicenseRef-Proprietary"
 
 [workspace.dependencies]
 omni-core = { path = "crates/core" }
