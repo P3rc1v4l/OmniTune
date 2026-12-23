@@ -172,14 +172,15 @@ fn detect(app: App) -> Option<Found> {
                     .map(|a| b.join(format!(r"Launcher\Portal\Binaries\{a}\EpicGamesLauncher.exe")))
                     .find(|p| p.is_file())
             })?;
+            let registry = || inventory::program_version(&inventory::programs(true), "Epic Games Launcher");
             let (a, b) = (exe.clone(), exe.clone());
             Some(Found {
                 exe,
                 version: Box::new(move || {
-                    let reg = inventory::program_version(&inventory::programs(true), "Epic Games Launcher");
+                    let reg = registry();
                     if reg.is_empty() { file_version(&a) } else { reg }
                 }),
-                marker: Box::new(move || file_version(&b)),
+                marker: Box::new(move || format!("{}|{}", registry(), file_version(&b))),
             })
         }
         App::Discord => {
@@ -285,7 +286,10 @@ pub fn apply(ctx: &Ctx, id: &str, _settings: &MachineSettings) -> Outcome {
             "Program started and left running so it can update itself"
         )
     };
-    let updated = |to: String| out(Status::Done, t!("aktualisiert auf {to}", "updated to {to}"));
+    let updated = || {
+        let to = (found.version)();
+        out(Status::Done, t!("aktualisiert auf {to}", "updated to {to}"))
+    };
     let wait = |ctx: &Ctx| {
         wait_change(ctx, &*found.marker, &from, Duration::from_secs(u.wait_min * 60), Duration::from_secs(5))
     };
@@ -313,7 +317,7 @@ pub fn apply(ctx: &Ctx, id: &str, _settings: &MachineSettings) -> Outcome {
                 };
             }
             match wait(ctx) {
-                Some(to) => updated(to),
+                Some(_) => updated(),
                 None => out(
                     Status::Done,
                     t!(
@@ -333,7 +337,7 @@ pub fn apply(ctx: &Ctx, id: &str, _settings: &MachineSettings) -> Outcome {
             ),
             Err(LaunchError::Failed(e)) => out(Status::Failed, Text::raw(e)),
             Ok(()) => match wait(ctx) {
-                Some(to) => updated(to),
+                Some(_) => updated(),
                 None => out(Status::Done, left_running()),
             },
         },
@@ -344,6 +348,18 @@ pub fn apply(ctx: &Ctx, id: &str, _settings: &MachineSettings) -> Outcome {
 mod tests {
     use super::*;
     use crate::updates::vendor::trust::WorkDir;
+
+    /// Read only (dry run). `cargo test -p omni-sys updates -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads this PC"]
+    fn live_scan() {
+        let ctx = Ctx::new(|_| {}, Default::default(), true);
+        let s = MachineSettings::default();
+        for i in scan(&ctx, &s).0 {
+            let o = apply(&ctx, &i.id, &s);
+            println!("self {} | {} | pre={} | {:?} {}", i.id, i.from, i.preselect, o.status, o.message.de);
+        }
+    }
 
     #[test]
     fn highest_version_is_numeric() {

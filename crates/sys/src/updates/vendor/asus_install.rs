@@ -39,7 +39,16 @@ pub fn run_pnputil(inf: &Path) -> Option<i32> {
         |_| {},
     )
     .ok()?;
-    (!out.timed_out).then_some(out.code)
+    (!out.timed_out).then(|| exit_code(out.code, &out.text()))
+}
+
+/// pnputil sometimes reports the needed restart only in its text.
+fn exit_code(code: i32, output: &str) -> i32 {
+    let text = output.to_lowercase();
+    let reboot = ["reboot is needed", "reboot is required", "system reboot", "neustart erforderlich", "systemneustart"]
+        .iter()
+        .any(|m| text.contains(m));
+    if code == 0 && reboot { 3010 } else { code }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +263,17 @@ pub fn install(ctx: &Ctx, request: &Request, dir: &Path, io: &Io) -> Done {
             if codes.is_empty() {
                 return cancelled();
             }
+            // Only a complete run may be recorded as installed, otherwise the package would
+            // never be offered again for the device that was left out.
+            let complete = codes.len() == good.len()
+                && codes.iter().all(|c| matches!(c, Some(0 | 259 | 3010 | 1641)));
+            if !complete && matches!(pnputil_outcome(&codes), PnpOutcome::Updated { .. }) {
+                return if codes.len() < good.len() {
+                    done(Status::Cancelled, t!("abgebrochen, nur teilweise installiert", "cancelled, only partly installed"))
+                } else {
+                    failed(t!("Nur teilweise installiert, mindestens ein Treiber schlug fehl", "Only partly installed, at least one driver failed"))
+                };
+            }
             return match pnputil_outcome(&codes) {
                 PnpOutcome::Updated { reboot: true } => Done {
                     installed: true,
@@ -445,6 +465,42 @@ mod tests {
             assert!(extract_zip(&zip, &out.path).is_err(), "{bad}");
         }
         assert!(!root.path.join("escape.txt").exists());
+    }
+
+    #[test]
+    fn partial_runs_are_not_recorded() {
+        let root = WorkDir::at(&std::env::temp_dir()).unwrap();
+        let zip = root.path.join("two.zip");
+        zip_with(&[("a/drv.inf", INF), ("a/drv.cat", "c"), ("b/drv.inf", INF), ("b/drv.cat", "c")], &zip);
+        for cancel_after_first in [true, false] {
+            let ctx = Ctx::silent();
+            let n = std::cell::Cell::new(0);
+            let io = Io {
+                download: &|_, target, _| fs::copy(&zip, target).map(|_| ()).map_err(|e| e.to_string()),
+                verify: &|_| Ok(Signer { common_name: WHQL.into(), organization: String::new() }),
+                pnputil: &|_| {
+                    n.set(n.get() + 1);
+                    if cancel_after_first {
+                        ctx.cancel.cancel();
+                        Some(0)
+                    } else {
+                        Some(if n.get() == 1 { 0 } else { 5 })
+                    }
+                },
+                launch: &|_| panic!("must not start"),
+            };
+            let dir = WorkDir::at(&root.path).unwrap();
+            let done = install(&ctx, &Request { url: URL, sha256: "", mode: Install::Inf }, &dir.path, &io);
+            assert!(!done.installed);
+            assert_eq!(done.status, if cancel_after_first { Status::Cancelled } else { Status::Failed });
+        }
+    }
+
+    #[test]
+    fn reboot_from_text() {
+        assert_eq!(exit_code(0, "System reboot is needed to complete"), 3010);
+        assert_eq!(exit_code(0, "Driver package added"), 0);
+        assert_eq!(exit_code(5, "reboot is required"), 5);
     }
 
     #[test]

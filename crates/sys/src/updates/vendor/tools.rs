@@ -127,6 +127,11 @@ pub fn parse_hp(text: &str) -> Vec<Entry> {
         .collect()
 }
 
+/// Entries that the HP install call (drivers only) covers, plus firmware for its manual rows.
+pub fn hp_batch_entry(e: &Entry) -> bool {
+    is_firmware(&e.category, &e.name) || e.category.to_lowercase().contains("driver")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     Ok,
@@ -252,6 +257,8 @@ mod tests {
         assert!(parse_hp(r#"{"HPIA":{}}"#).is_empty() && parse_hp("{bad").is_empty());
         let xml = "<HPIA><Recommendations><Recommendation><SoftPaqId>sp3</SoftPaqId><Name>HP Chipset</Name></Recommendation></Recommendations></HPIA>";
         assert_eq!(parse_hp(xml)[0].id, "sp3");
+        assert!(hp_batch_entry(&e[0]) && hp_batch_entry(&e[1]));
+        assert!(!hp_batch_entry(&Entry { category: "Software".into(), name: "HP App".into(), ..Default::default() }));
         assert_eq!(parse_hp(r#"[{"Name":"a|\"b"}]"#)[0].id, "a-b");
     }
 

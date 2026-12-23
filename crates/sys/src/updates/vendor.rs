@@ -208,6 +208,8 @@ fn report_scan(
             } else {
                 tools::parse_dell(&read_report(tools::find_report(&dir.path, &["xml"], "applicable")))
             };
+            // HP installs the driver category only, so nothing else is counted.
+            let entries: Vec<Entry> = entries.into_iter().filter(|e| !hp || tools::hp_batch_entry(e)).collect();
             batch_rows(prefix, vendor, tool_name, &entries)
         }
         _ => {
@@ -231,7 +233,7 @@ fn asus_tools() -> AsusTools {
         || !hub_version.is_empty()
         || trust::find_program(&[r"ASUS\AsusDriverHub\ADU.exe"]).is_some()
         || inventory::store_app("ArmouryCrate")
-        || inventory::store_app("MyASUS");
+        || inventory::store_app("ASUSPCAssistant");
     AsusTools { hub, hub_version, any }
 }
 
@@ -411,8 +413,8 @@ fn tool_outcome(title: &str, result: Result<Exit, Status>) -> Outcome {
     }
 }
 
-/// Dell / Lenovo / HP: the whole batch. An excluded entry of the vendor blocks the batch, because
-/// the tools cannot leave out a single update.
+/// Dell / Lenovo / HP: the whole batch (the tools cannot leave out a single update). Excluding the
+/// batch row `vendor|<prefix>|all` blocks it.
 fn apply_batch(ctx: &Ctx, prefix: &str, settings: &MachineSettings) -> Outcome {
     let (title, cli) = match prefix {
         "dell" => ("Dell Command | Update", dell_cli()),
@@ -632,5 +634,24 @@ mod tests {
         println!("{notes:?}");
         let shell = crate::paths::windows_dir().join("explorer.exe");
         println!("signature explorer.exe: {:?}", trust::verify_signature(&shell));
+        // Third party driver catalogs and ASUS programs, as the install path sees them.
+        let store = crate::paths::system32().join(r"DriverStore\FileRepository");
+        let cats = std::fs::read_dir(store).into_iter().flatten().flatten().filter(|d| {
+            let n = d.file_name().to_string_lossy().to_lowercase();
+            n.starts_with("rt") || n.starts_with("mtk")
+        });
+        let cats = cats.filter_map(|d| {
+            std::fs::read_dir(d.path())
+                .ok()?
+                .flatten()
+                .map(|f| f.path())
+                .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cat")))
+        });
+        let asus = trust::find_program(&[r"ASUS\AsusDriverHub\ADU.exe"]);
+        for file in cats.take(12).chain(asus) {
+            let r = trust::verify_signature(&file);
+            let ok = r.as_ref().is_ok_and(trust::is_driver_signer);
+            println!("sig {ok} {} {r:?}", file.file_name().unwrap_or_default().to_string_lossy());
+        }
     }
 }
