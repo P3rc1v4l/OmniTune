@@ -1,6 +1,6 @@
 //! Read, apply, verify and revert catalog operations. The previous raw state of every target is
 //! stored before the first change.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -32,11 +32,15 @@ pub enum Prior {
     Plan { guid: String },
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct StateFile {
     version: u32,
     /// "<scope>|<tweak id>" to operation index to previous state.
     entries: BTreeMap<String, BTreeMap<usize, Prior>>,
+    /// "<scope>|<registry key>" of keys that did not exist before. Several tweaks share a key, so
+    /// the last one reverted removes it, whichever that is.
+    #[serde(default)]
+    created: BTreeSet<String>,
 }
 
 pub struct Root {
@@ -240,14 +244,32 @@ fn missing_levels(root: &Key, path: &str) -> u8 {
     missing
 }
 
-/// Removes keys created by us, deepest first, as long as they are empty.
-fn remove_created(root: &Key, path: &str, created: u8) {
-    let mut parts: Vec<&str> = path.split('\\').collect();
-    for _ in 0..created {
-        if parts.len() < 2 {
+/// The catalog key and its parents, deepest first.
+fn levels(key: &str) -> Vec<String> {
+    let parts: Vec<&str> = key.split('\\').collect();
+    (1..=parts.len()).rev().map(|n| parts[..n].join("\\")).collect()
+}
+
+fn created_key(env: &Env, op: &Op, key: &str) -> String {
+    format!("{}|{}", env.scope(op), key.to_lowercase())
+}
+
+/// Removes keys created by us, deepest first, as long as they are empty. Keys still in use stay
+/// recorded. Only keys of the catalog operation itself are looked at, whatever the file says.
+fn remove_created(env: &Env, op: &Op, created: &mut BTreeSet<String>) -> Result<(), Text> {
+    let Op::Reg(r) = op else { return Ok(()) };
+    let (root, path) = env.locate(r)?;
+    let prefix = &path[..path.len() - r.key.len()];
+    for level in levels(r.key) {
+        let record = created_key(env, op, &level);
+        if !created.contains(&record) {
             break;
         }
-        let current = parts.join("\\");
+        let current = format!("{prefix}{level}");
+        if root.open(&current).is_err_and(|e| not_found(&windows::core::HRESULT(e.code().0))) {
+            created.remove(&record);
+            continue;
+        }
         let empty = root.open(&current).is_ok_and(|k| {
             k.values().is_ok_and(|mut v| v.next().is_none()) && k.keys().is_ok_and(|mut s| s.next().is_none())
         });
@@ -255,7 +277,16 @@ fn remove_created(root: &Key, path: &str, created: u8) {
         if !empty || unsafe { RegDeleteKeyW(HKEY(root.as_raw()), &HSTRING::from(current.as_str())) }.0 != 0 {
             break;
         }
-        parts.pop();
+        created.remove(&record);
+    }
+    Ok(())
+}
+
+/// Records the `missing` deepest levels of the key of `op` as created by us.
+fn record_created(env: &Env, op: &Op, missing: u8, created: &mut BTreeSet<String>) {
+    if let Op::Reg(r) = op {
+        let new = levels(r.key).into_iter().take(missing.into());
+        created.extend(new.map(|l| created_key(env, op, &l)));
     }
 }
 
@@ -357,12 +388,9 @@ fn matches(wanted: &Prior, actual: &Prior) -> bool {
 /// Writes `state` and reads it back.
 fn write(env: &Env, op: &Op, state: &Prior) -> Result<(), Text> {
     match (op, state) {
-        (Op::Reg(r), Prior::Reg { value, created }) => {
+        (Op::Reg(r), Prior::Reg { value, .. }) => {
             let (root, path) = env.locate(r)?;
             write_value(root, &path, r.name, value)?;
-            if value.is_none() {
-                remove_created(root, &path, *created);
-            }
         }
         (Op::Service { name, .. }, Prior::Service { start, delayed }) => {
             native::set_service_start(name, *start, *delayed).map_err(system_error)?;
@@ -388,6 +416,7 @@ pub fn apply(env: &Env, tweak: &Tweak) -> Result<(), Text> {
     // Read everything and load every state file before touching anything.
     let mut current = Vec::with_capacity(tweak.ops.len());
     let mut files: BTreeMap<PathBuf, StateFile> = BTreeMap::new();
+    let mut before: BTreeMap<PathBuf, StateFile> = BTreeMap::new();
     for (i, op) in tweak.ops.iter().enumerate() {
         let now = read(env, op)?;
         if !valid(op, &now) {
@@ -398,7 +427,9 @@ pub fn apply(env: &Env, tweak: &Tweak) -> Result<(), Text> {
         }
         let path = env.state_path(op).to_path_buf();
         if !files.contains_key(&path) {
-            files.insert(path.clone(), load(&path)?);
+            let file = load(&path)?;
+            before.insert(path.clone(), file.clone());
+            files.insert(path.clone(), file);
         }
         let file = files.get_mut(&path).expect("inserted above");
         let records = file.entries.entry(entry_key(env, op, tweak)).or_default();
@@ -406,6 +437,11 @@ pub fn apply(env: &Env, tweak: &Tweak) -> Result<(), Text> {
         // Keep an earlier original when the target already has our value.
         if !(already && records.get(&i).is_some_and(|r| valid(op, r))) {
             records.insert(i, now.clone());
+        }
+        if let Prior::Reg { created, .. } = &now
+            && !is_on(op, &now)
+        {
+            record_created(env, op, *created, &mut file.created);
         }
         current.push(now);
     }
@@ -417,14 +453,47 @@ pub fn apply(env: &Env, tweak: &Tweak) -> Result<(), Text> {
             continue;
         }
         if let Err(e) = write(env, op, &target(op)) {
-            // Put back what this run changed, including the failed one.
-            for j in (0..=i).rev() {
-                let _ = write(env, &tweak.ops[j], &current[j]);
-            }
-            return Err(e);
+            return Err(roll_back(env, &tweak.ops[..=i], &current, &mut files, &before, e));
         }
     }
     Ok(())
+}
+
+/// Puts back what a failed run changed, including the failed operation. The stored state returns
+/// to what it was before the run only when that worked completely.
+fn roll_back(
+    env: &Env,
+    ops: &[Op],
+    current: &[Prior],
+    files: &mut BTreeMap<PathBuf, StateFile>,
+    before: &BTreeMap<PathBuf, StateFile>,
+    cause: Text,
+) -> Text {
+    let mut problems = Vec::new();
+    for (op, prior) in ops.iter().zip(current).rev() {
+        problems.extend(write(env, op, prior).err());
+    }
+    for op in ops.iter().rev() {
+        if let Some(file) = files.get_mut(env.state_path(op)) {
+            problems.extend(remove_created(env, op, &mut file.created).err());
+        }
+    }
+    if problems.is_empty() {
+        problems.extend(before.iter().filter_map(|(path, file)| env.save(path, file).err()));
+    }
+    rolled_back(cause, &problems)
+}
+
+fn rolled_back(cause: Text, problems: &[Text]) -> Text {
+    if problems.is_empty() {
+        return cause;
+    }
+    let de = problems.iter().map(|p| p.de.as_str()).collect::<Vec<_>>().join("; ");
+    let en = problems.iter().map(|p| p.en.as_str()).collect::<Vec<_>>().join("; ");
+    Text::new(
+        format!("{}. Zurücksetzen unvollständig, bitte „Zurücknehmen“ ausführen: {de}", cause.de),
+        format!("{}. Rollback incomplete, please run \"Revert\": {en}", cause.en),
+    )
 }
 
 pub fn revert(env: &Env, tweak: &Tweak) -> Result<(), Text> {
@@ -444,15 +513,29 @@ pub fn revert(env: &Env, tweak: &Tweak) -> Result<(), Text> {
         };
         plan.push(wanted);
     }
-    // Reverse order so that keys created for the first value are removed last.
     for (i, op) in tweak.ops.iter().enumerate().rev() {
         write(env, op, &plan[i])?;
     }
-    for op in &tweak.ops {
+    let mut files: BTreeMap<&Path, (StateFile, bool)> = BTreeMap::new();
+    // Reverse order so that keys created for the first value are removed last.
+    for (i, op) in tweak.ops.iter().enumerate().rev() {
         let path = env.state_path(op);
-        let mut file = load(path)?;
-        if file.entries.remove(&entry_key(env, op, tweak)).is_some() {
-            env.save(path, &file)?;
+        if !files.contains_key(path) {
+            files.insert(path, (load(path)?, false));
+        }
+        let (file, changed) = files.get_mut(path).expect("inserted above");
+        let known = file.created.clone();
+        // States stored before keys were tracked centrally only carry the count.
+        if let Prior::Reg { created, .. } = &plan[i] {
+            record_created(env, op, *created, &mut file.created);
+        }
+        remove_created(env, op, &mut file.created)?;
+        *changed |= known != file.created;
+        *changed |= file.entries.remove(&entry_key(env, op, tweak)).is_some();
+    }
+    for (path, (file, changed)) in &files {
+        if *changed {
+            env.save(path, file)?;
         }
     }
     Ok(())
@@ -545,6 +628,54 @@ mod tests {
         assert!(a.get_value("y").is_err());
         assert!(CURRENT_USER.open(s.path("B")).is_err(), "created keys are removed");
         assert!(!s.env.has_state(&tweak));
+    }
+
+    #[test]
+    fn a_key_shared_by_two_tweaks_goes_with_the_last_one() {
+        let one = sample(vec![reg(r"P\Edge", "a", Data::Dword(0), None)]);
+        let mut two = sample(vec![reg(r"P\Edge", "b", Data::Dword(0), None)]);
+        two.id = "test.second";
+        for (name, first, last) in [("shared1", &one, &two), ("shared2", &two, &one)] {
+            let s = Sandbox::new(name);
+            CURRENT_USER.create(s.path("P")).unwrap();
+            apply(&s.env, &one).unwrap();
+            apply(&s.env, &two).unwrap();
+            revert(&s.env, first).unwrap();
+            assert!(CURRENT_USER.open(s.path(r"P\Edge")).is_ok());
+            revert(&s.env, last).unwrap();
+            assert!(CURRENT_USER.open(s.path(r"P\Edge")).is_err(), "{name}: empty key left behind");
+            assert!(CURRENT_USER.open(s.path("P")).is_ok(), "existing key stays");
+            assert!(load(&s.env.user_state).unwrap().created.is_empty());
+        }
+    }
+
+    #[test]
+    fn state_files_without_created_keys_still_load_and_clean_up() {
+        let s = Sandbox::new("oldstate");
+        CURRENT_USER.create(s.path(r"N\K")).unwrap().set_u32("x", 0).unwrap();
+        let old = r#"{"version":1,"entries":{"S-test|test.sample":{"0":{"Reg":{"value":null,"created":2}}}}}"#;
+        std::fs::write(&s.env.user_state, old).unwrap();
+        revert(&s.env, &sample(vec![reg(r"N\K", "x", Data::Dword(0), None)])).unwrap();
+        assert!(CURRENT_USER.open(s.path(r"N\K")).is_err());
+    }
+
+    #[test]
+    fn failed_apply_rolls_back_and_forgets_its_state() {
+        let s = Sandbox::new("rollback");
+        // Permanent keys cannot be created below a volatile one: reading works, writing fails.
+        CURRENT_USER.options().read().write().create().volatile().open(s.path("V")).unwrap();
+        let tweak = sample(vec![
+            reg(r"New\Key", "x", Data::Dword(1), None),
+            reg(r"V\Sub", "y", Data::Dword(1), None),
+        ]);
+        assert!(apply(&s.env, &tweak).is_err());
+        assert!(CURRENT_USER.open(s.path(r"New\Key")).is_err());
+        assert!(!s.env.has_state(&tweak));
+        assert!(load(&s.env.user_state).unwrap().created.is_empty());
+
+        let text = rolled_back(Text::raw("cause"), &[Text::raw("why")]);
+        assert!(text.de.contains("cause") && text.de.contains("why"));
+        assert_eq!(rolled_back(Text::raw("cause"), &[]), Text::raw("cause"));
     }
 
     #[test]
