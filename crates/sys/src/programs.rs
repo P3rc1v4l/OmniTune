@@ -94,7 +94,17 @@ fn app_item(a: &App) -> Item {
 pub fn scan(ctx: &Ctx) -> ScanResult {
     let mut result = ScanResult::default();
     let mut list = installed(ctx, &mut result.notes);
-    list.sort_by_key(|a| a.name.to_lowercase());
+    // System packages without a readable name are noise: nothing can be done with them.
+    list.retain(|a| !(a.protected.is_some() && looks_like_guid(&a.name)));
+    // Desktop programs first, then Store apps; inside a group removable before protected.
+    list.sort_by_cached_key(|a| {
+        let group = match a.origin {
+            Origin::Store { .. } => 2,
+            _ if a.user_scope() => 1,
+            _ => 0,
+        };
+        (group, a.protected.is_some(), a.name.to_lowercase())
+    });
     let total: u64 = list.iter().map(|a| a.size).sum();
     let count = list.len();
     let (de, en) = (format_bytes(total, Lang::De), format_bytes(total, Lang::En));
@@ -104,6 +114,15 @@ pub fn scan(ctx: &Ctx) -> ScanResult {
     );
     result.items = list.iter().map(app_item).collect();
     result
+}
+
+fn looks_like_guid(name: &str) -> bool {
+    let name = name.trim_matches(['{', '}']);
+    name.len() == 36
+        && name.chars().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 /// Remembered before an uninstall, because the registry entry is gone afterwards.
@@ -347,6 +366,13 @@ mod tests {
         for i in result.items.iter().filter(|i| i.selectable) {
             println!("  {} | {} | {}", i.group.de, i.title.de, i.actions.len());
         }
+    }
+
+    #[test]
+    fn guid_names() {
+        assert!(looks_like_guid("1527c705-839a-4832-9118-54d4Bd6a0c89"));
+        assert!(looks_like_guid("{1527C705-839A-4832-9118-54D4BD6A0C89}"));
+        assert!(!looks_like_guid("App-Installer"));
     }
 
     #[test]

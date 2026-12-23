@@ -206,8 +206,10 @@ fn entry(
     let publisher = judged.as_deref().map(sign::publisher).unwrap_or_default();
     let signed_by = judged.as_deref().and_then(sign::signer).map(|s| s.0);
     // Without a path (COM handler, program found through PATH) nothing can be called missing.
-    let exists =
-        !image.contains(['\\', '/']) || common::normalize(&image).is_some_and(|p| p.exists());
+    // A registry value or file without any command starts nothing.
+    let empty = command.trim().is_empty() && !matches!(kind, Kind::Task(_));
+    let exists = !empty
+        && (!image.contains(['\\', '/']) || common::normalize(&image).is_some_and(|p| p.exists()));
     let guard = rules::protection(&name, &publisher, &image, &command, privileged, &windows_file);
     Entry {
         id,
@@ -414,7 +416,11 @@ impl Entry {
             id: self.id.clone(),
             group,
             title: Text::raw(self.name.clone()),
-            subtitle: Text::raw(self.command.clone()),
+            subtitle: if self.command.trim().is_empty() {
+                t!("Kein Befehl hinterlegt", "No command stored")
+            } else {
+                Text::raw(self.command.clone())
+            },
             details,
             tag: Some(tag),
             on: self.enabled,
