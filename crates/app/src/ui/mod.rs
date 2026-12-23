@@ -12,7 +12,8 @@ use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText};
 use egui_phosphor::regular as icon;
 use omni_core::job::Job;
 use omni_core::settings::{MachineSettings, UserSettings};
-use omni_core::{Action, Event, Item, Lang, Level, Module, Report, ScanResult, Severity, Status, product};
+use omni_core::{Action, Event, Item, Lang, Level, Module, Report, ScanResult, Severity, Status, product, t};
+use omni_sys::dispatch::JobOutput;
 use omni_sys::{history, store, system};
 
 use crate::runner::{Msg, Runner};
@@ -40,6 +41,8 @@ pub const SCAN_MODULES: [Module; 7] = [
 pub struct ModuleState {
     pub result: Option<ScanResult>,
     pub scanning: bool,
+    /// Number of the newest scan; results of older ones are dropped.
+    pub generation: u64,
     pub selected: HashSet<String>,
     pub focused: Option<String>,
 }
@@ -48,6 +51,40 @@ impl ModuleState {
     pub fn items(&self) -> &[Item] {
         self.result.as_ref().map_or(&[], |r| &r.items)
     }
+
+    /// Takes over a scan. The first one ticks what is recommended, later ones keep the ticks.
+    fn apply(&mut self, result: ScanResult) {
+        self.scanning = false;
+        let ids: HashSet<&str> = result.items.iter().map(|i| i.id.as_str()).collect();
+        if self.result.is_none() {
+            self.selected = result.items.iter().filter(|i| i.preselect && i.selectable).map(|i| i.id.clone()).collect();
+        } else {
+            self.selected.retain(|id| ids.contains(id.as_str()));
+        }
+        if self.focused.as_deref().is_some_and(|f| !ids.contains(f)) {
+            self.focused = None;
+        }
+        self.result = Some(result);
+    }
+}
+
+/// Carries a change of the stored exclusions over to settings that may have unsaved edits.
+fn merge_exclusions(edited: &mut Vec<String>, before: &[String], after: &[String]) {
+    edited.retain(|id| after.contains(id) || !before.contains(id));
+    for id in after {
+        if !before.contains(id) && !edited.contains(id) {
+            edited.push(id.clone());
+        }
+    }
+}
+
+/// The apps that are really gone; the report has one outcome per id, in order.
+fn uninstalled(ids: Vec<String>, report: &Report) -> Vec<String> {
+    ids.into_iter()
+        .zip(&report.outcomes)
+        .filter(|(_, o)| matches!(o.status, Status::Done | Status::DoneRebootRequired))
+        .map(|(id, _)| id)
+        .collect()
 }
 
 pub struct Running {
@@ -60,6 +97,10 @@ pub struct Running {
     pub cancelling: bool,
     /// Apps being uninstalled; their leftovers are searched afterwards.
     pub uninstalling: Vec<String>,
+    /// Scan with administrator rights: changes nothing.
+    pub scan_only: bool,
+    /// The settings this job stores.
+    pub saving: Option<MachineSettings>,
 }
 
 pub struct Confirm {
@@ -143,11 +184,17 @@ impl App {
     }
 
     pub fn scan(&mut self, module: Module) {
-        let state = self.modules.entry(module).or_default();
-        if !state.scanning {
-            state.scanning = true;
-            self.runner.scan(module);
+        if !self.state(module).scanning {
+            self.rescan(module);
         }
+    }
+
+    /// Scans even if a scan is running: that one started before the last change.
+    fn rescan(&mut self, module: Module) {
+        let state = self.modules.entry(module).or_default();
+        state.scanning = true;
+        state.generation += 1;
+        self.runner.scan(module, state.generation);
     }
 
     pub fn palette(&self, ui: &egui::Ui) -> Palette {
@@ -163,7 +210,7 @@ impl App {
     }
 
     pub fn run(&mut self, job: Job) {
-        let dry_run = self.dry_run && !matches!(job, Job::SaveMachineSettings { .. });
+        let dry_run = self.dry_run && !matches!(job, Job::SaveMachineSettings { .. } | Job::Scan { .. });
         if self.running.is_some() {
             self.queue.push_back((job, dry_run));
             return;
@@ -178,10 +225,15 @@ impl App {
             _ => Vec::new(),
         };
         let title = title.get(self.lang).to_string();
+        let scan_only = matches!(job, Job::Scan { .. });
+        let saving = match &job {
+            Job::SaveMachineSettings { settings } => Some(settings.clone()),
+            _ => None,
+        };
         self.log.clear();
         self.last_report = None;
         let seq = self.runner.start(job, dry_run);
-        self.running = Some(Running { seq, title, module, fraction: None, step: String::new(), dry_run, cancelling: false, uninstalling });
+        self.running = Some(Running { seq, title, module, fraction: None, step: String::new(), dry_run, cancelling: false, uninstalling, scan_only, saving });
     }
 
     pub fn item_title(&self, module: Module, id: &str) -> String {
@@ -214,12 +266,13 @@ impl App {
                 self.run(Job::SetStartup { id: first, enabled: action == Action::Enable })
             }
             Action::Exclude | Action::Include => {
-                let mut settings = self.machine.clone();
+                // Not from `self.machine`: unsaved edits on the settings page are not part of this.
+                let mut settings = self.pending_machine();
                 settings.excluded.retain(|e| !ids.contains(e));
                 if action == Action::Exclude {
                     settings.excluded.extend(ids);
                 }
-                self.save_machine(settings);
+                self.run(Job::SaveMachineSettings { settings });
             }
         }
     }
@@ -234,93 +287,129 @@ impl App {
         }
     }
 
-    pub fn save_machine(&mut self, settings: MachineSettings) {
+    /// The settings as they will be stored once every job already started or waiting is done.
+    fn pending_machine(&self) -> MachineSettings {
+        let waiting = self.queue.iter().rev().find_map(|(job, _)| match job {
+            Job::SaveMachineSettings { settings } => Some(settings),
+            _ => None,
+        });
+        let running = self.running.as_ref().and_then(|r| r.saving.as_ref());
+        waiting.or(running).unwrap_or(&self.saved_machine).clone()
+    }
+
+    pub fn save_machine(&mut self, mut settings: MachineSettings) {
+        // An exclusion that is still being saved must survive this.
+        let pending = self.pending_machine();
+        merge_exclusions(&mut settings.excluded, &self.saved_machine.excluded, &pending.excluded);
         self.machine = settings.clone().sanitized();
         self.confirm = None;
-        let dry = std::mem::take(&mut self.dry_run);
         self.run(Job::SaveMachineSettings { settings });
-        self.dry_run = dry;
     }
 
     fn handle_messages(&mut self) {
         for msg in self.runner.messages() {
-            match msg {
-                Msg::Scanned { module, result } => {
-                    let state = self.modules.entry(module).or_default();
-                    state.scanning = false;
-                    let fresh = state.result.is_none();
-                    let ids: HashSet<&str> = result.items.iter().map(|i| i.id.as_str()).collect();
-                    if fresh {
-                        state.selected = result.items.iter().filter(|i| i.preselect && i.selectable).map(|i| i.id.clone()).collect();
+            self.handle(msg);
+        }
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Scanned { module, generation, result } => {
+                let state = self.modules.entry(module).or_default();
+                if state.generation == generation {
+                    state.apply(result);
+                }
+            }
+            Msg::Leftovers { app_id, result } => {
+                if let Some(l) = self.leftovers.as_mut().filter(|l| l.app_id == app_id) {
+                    l.selected = result.items.iter().filter(|i| i.preselect).map(|i| i.id.clone()).collect();
+                    if result.items.is_empty() && result.notes.is_empty() {
+                        // Nothing left behind: no dialog needed.
+                        self.leftovers = None;
+                        self.next_leftovers();
                     } else {
-                        state.selected.retain(|id| ids.contains(id.as_str()));
-                    }
-                    if state.focused.as_deref().is_some_and(|f| !ids.contains(f)) {
-                        state.focused = None;
-                    }
-                    state.result = Some(result);
-                }
-                Msg::Leftovers { app_id, result } => {
-                    if let Some(l) = self.leftovers.as_mut().filter(|l| l.app_id == app_id) {
-                        l.selected = result.items.iter().filter(|i| i.preselect).map(|i| i.id.clone()).collect();
-                        if result.items.is_empty() {
-                            // Nothing left behind (or still installed): no dialog needed.
-                            self.leftovers = None;
-                            self.next_leftovers();
-                        } else {
-                            l.result = Some(result);
-                        }
-                    }
-                }
-                Msg::Event { seq, event } => {
-                    let lang = self.lang;
-                    let Some(r) = self.running.as_mut().filter(|r| r.seq == seq) else { continue };
-                    match event {
-                        Event::Progress { fraction, step } => {
-                            r.fraction = fraction;
-                            r.step = step.get(lang).to_string();
-                        }
-                        Event::Log { level, text } => {
-                            self.log.push((level, text.get(lang).to_string()));
-                            if self.log.len() > 3000 {
-                                self.log.drain(..500);
-                            }
-                        }
-                    }
-                }
-                Msg::Done { seq, output } => {
-                    let Some(r) = self.running.take_if(|r| r.seq == seq) else { continue };
-                    let settings_only = r.module == Module::Settings;
-                    let failed = output.report.failed() > 0;
-                    if settings_only {
-                        self.saved_machine = store::machine_settings();
-                        self.machine = self.saved_machine.clone();
-                        if failed {
-                            self.last_report = Some((r.title, output.report));
-                        }
-                        // Exclusions change what the update list shows.
-                        if self.modules.contains_key(&Module::Updates) {
-                            self.scan(Module::Updates);
-                        }
-                    } else {
-                        self.last_report = Some((r.title, output.report));
-                        if SCAN_MODULES.contains(&r.module) {
-                            let state = self.state(r.module);
-                            state.selected.clear();
-                            // Re-preselect from the new state.
-                            state.result = None;
-                            self.scan(r.module);
-                        }
-                        self.history = history::list(200);
-                        self.history_index = 0;
-                    }
-                    self.leftover_queue.extend(r.uninstalling);
-                    self.next_leftovers();
-                    if let Some((job, dry_run)) = self.queue.pop_front() {
-                        self.start(job, dry_run);
+                        l.result = Some(result);
                     }
                 }
             }
+            Msg::Event { seq, event } => {
+                let lang = self.lang;
+                let Some(r) = self.running.as_mut().filter(|r| r.seq == seq) else { return };
+                match event {
+                    Event::Progress { fraction, step } => {
+                        r.fraction = fraction;
+                        r.step = step.get(lang).to_string();
+                    }
+                    Event::Log { level, text } => {
+                        self.log.push((level, text.get(lang).to_string()));
+                        if self.log.len() > 3000 {
+                            self.log.drain(..500);
+                        }
+                    }
+                }
+            }
+            Msg::Done { seq, output, not_started } => {
+                if let Some(r) = self.running.take_if(|r| r.seq == seq) {
+                    self.finish(r, output, not_started);
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, r: Running, output: JobOutput, not_started: bool) {
+        let mut report = output.report;
+        if let Some(scan) = output.scan {
+            // The administrator saw more than a new scan of this process would.
+            let state = self.state(r.module);
+            state.generation += 1;
+            state.apply(scan);
+        } else if r.module == Module::Settings {
+            if matches!(pages::report_severity(&report), Severity::Warn | Severity::Critical) {
+                self.last_report = Some((r.title, report.clone()));
+            }
+            // Also after an error: the file may be written and only the task may have failed.
+            let stored = store::machine_settings();
+            merge_exclusions(&mut self.machine.excluded, &self.saved_machine.excluded, &stored.excluded);
+            self.saved_machine = stored;
+            // Exclusions change what the update list shows.
+            if !not_started && self.modules.contains_key(&Module::Updates) {
+                self.rescan(Module::Updates);
+            }
+            self.history = history::list(200);
+            self.history_index = 0;
+        } else if not_started || r.scan_only {
+            self.last_report = Some((r.title, report.clone()));
+        } else {
+            self.last_report = Some((r.title, report.clone()));
+            if SCAN_MODULES.contains(&r.module) {
+                let state = self.state(r.module);
+                state.selected.clear();
+                // Re-preselect from the new state.
+                state.result = None;
+                self.rescan(r.module);
+            }
+            self.history = history::list(200);
+            self.history_index = 0;
+        }
+        if not_started || r.scan_only {
+            // The history does not have these, so the reason goes to the log.
+            let lines = report.outcomes.iter().map(|o| (Level::Warn, format!("{}: {}", o.title.get(self.lang), o.message.get(self.lang))));
+            self.log.extend(lines);
+        }
+        if not_started && !self.queue.is_empty() {
+            // Asking for the password again for every waiting job helps nobody.
+            for (job, _) in self.queue.drain(..) {
+                let (_, title) = omni_sys::dispatch::title(&job);
+                report.push(title, Status::Skipped, t!("nicht gestartet", "not started"));
+            }
+            if let Some((_, shown)) = &mut self.last_report {
+                *shown = report.clone();
+            }
+        }
+        self.leftover_queue.extend(uninstalled(r.uninstalling, &report));
+        self.next_leftovers();
+        if let Some((job, dry_run)) = self.queue.pop_front() {
+            self.start(job, dry_run);
         }
     }
 
@@ -422,8 +511,7 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(step).color(p.quiet)).truncate());
                 cancel = !r.cancelling;
             } else if let Some((title, report)) = &self.last_report {
-                let failed = report.failed();
-                let severity = if failed > 0 { Severity::Critical } else if report.reboot_required() { Severity::Warn } else { Severity::Good };
+                let severity = pages::report_severity(report);
                 let summary = pages::summary(self.lang, report);
                 widgets::pill(ui, p, severity, &summary);
                 ui.label(title);

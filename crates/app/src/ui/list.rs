@@ -79,6 +79,14 @@ fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
         if widgets::button(ui, &scan, !scanning).clicked() {
             app.scan(module);
         }
+        // Without administrator rights these three only see a part.
+        if matches!(module, Module::Security | Module::Startup | Module::Cleanup) && !app.runner.elevated() {
+            let label = format!("{}  {}", icon::SHIELD, tr!(app, "Als Administrator prüfen", "Scan as administrator"));
+            let help = tr!(app, "Zeigt auch, was nur ein Administrator lesen darf. Ändert nichts.", "Also shows what only an administrator may read. Changes nothing.");
+            if widgets::button(ui, &label, !busy).on_hover_text(help).clicked() {
+                app.run(Job::Scan { module });
+            }
+        }
         if let Some(action) = bulk(module) {
             let ids = app.ticked(module, action);
             let size: u64 = app
@@ -118,7 +126,15 @@ fn toolbar(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
                     (ScanKind::DismRepair, tr!(app, "Abbild reparieren", "Repair image")),
                 ];
                 for (kind, label) in scans {
-                    if widgets::button(ui, label, !busy).clicked() {
+                    let mut button = widgets::button(ui, label, !busy);
+                    if kind == ScanKind::DismRepair {
+                        button = button.on_hover_text(tr!(
+                            app,
+                            "Dauert lange und kann nach dem Start nicht abgebrochen werden.",
+                            "Takes long and cannot be cancelled once started."
+                        ));
+                    }
+                    if button.clicked() {
                         app.run(Job::SecurityScan { kind });
                     }
                 }
@@ -161,7 +177,11 @@ fn row(app: &mut App, ui: &mut Ui, p: &Palette, module: Module, index: usize) {
     let ticked = state.selected.contains(&item.id);
     let focused = state.focused.as_deref() == Some(item.id.as_str());
 
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    // Everything in the row is tied to the item, not to its position: an open menu or a held click
+    // must not move on to another item when the list changes.
+    let id = ui.make_persistent_id(("row", module, &item.id));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, item.title.get(lang)));
     let fill = if focused {
         p.signal_soft
@@ -174,7 +194,7 @@ fn row(app: &mut App, ui: &mut Ui, p: &Palette, module: Module, index: usize) {
 
     let mut toggle_tick = false;
     let mut chosen: Option<Action> = None;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 4.0))).layout(Layout::left_to_right(Align::Center)));
+    let mut child = ui.new_child(egui::UiBuilder::new().scope_id(id.with("content")).max_rect(rect.shrink2(vec2(10.0, 4.0))).layout(Layout::left_to_right(Align::Center)));
     if let Some(on) = item.on {
         // Toggle rows: startup entries and tweaks.
         let next = if on {
@@ -370,10 +390,11 @@ pub fn leftover_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
                 ui.add(egui::Spinner::new().color(p.signal));
             }
             Some(r) => {
+                // Whole sentences: wrapped text instead of a one line pill.
                 for (severity, note) in &r.notes {
-                    widgets::pill(ui, p, *severity, note.get(lang));
+                    ui.add(egui::Label::new(RichText::new(note.get(lang)).color(p.severity(*severity).0)).wrap());
                 }
-                if r.items.is_empty() {
+                if r.items.is_empty() && r.notes.is_empty() {
                     widgets::quiet(ui, p, if lang == Lang::De { "Keine Reste gefunden." } else { "No leftovers found." });
                 }
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
