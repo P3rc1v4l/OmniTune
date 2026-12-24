@@ -296,7 +296,8 @@ $exe = Join-Path $target 'OmniTune.exe'
 if ($runLock) { $runLock.Dispose(); $runLock = $null }
 # The program reads the chosen folder from here; --migrate then moves the data into it.
 if ($remember) {
-    New-Item -Path $rootKey -Force | Out-Null
+    # -Force on an existing key would empty it, the kept rights included.
+    if (-not (Test-Path $rootKey)) { New-Item -Path $rootKey -Force | Out-Null }
     New-ItemProperty -Path $rootKey -Name Asked -Value 1 -PropertyType DWord -Force | Out-Null
     if ($root) { New-ItemProperty -Path $rootKey -Name Root -Value $root -PropertyType String -Force | Out-Null }
 }
