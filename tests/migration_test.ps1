@@ -89,6 +89,7 @@ Pop-Location
 Remove-Item Env:\OMNI_PACKAGE
 Start-Sleep -Seconds 20
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+if (-not (Test-Path $run)) { New-Item $run -Force | Out-Null }
 Set-ItemProperty $run -Name 'OmniTune Updates' -Value "`"$pf\OmniTune\OmniTune.exe`" --notify"
 & $ps -NoProfile -ExecutionPolicy Bypass -File "$pf\OmniTune\Uninstall.ps1"
 Start-Sleep -Seconds 12

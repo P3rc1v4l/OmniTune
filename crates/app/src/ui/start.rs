@@ -26,7 +26,14 @@ pub enum Health {
 
 /// What a hidden recommendation remembers: a newer version or a new finding is a new key.
 fn key(item: &Item) -> String {
-    if item.to.is_empty() { item.id.clone() } else { format!("{}@{}", item.id, item.to) }
+    if !item.to.is_empty() {
+        return format!("{}@{}", item.id, item.to);
+    }
+    // Leftover data counts as new once it has about doubled.
+    match item.size.filter(|b| *b > 0) {
+        Some(bytes) => format!("{}@{}", item.id, bytes.ilog2()),
+        None => item.id.clone(),
+    }
 }
 
 fn is_hidden(app: &App, module: Module, key: &str) -> bool {
@@ -523,10 +530,15 @@ fn restart_card(app: &mut App, ui: &mut Ui, p: &Palette) {
     widgets::card(p).fill(p.signal_soft).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
+            let minutes = left.div_ceil(60);
+            let span = match (minutes / 60, minutes % 60) {
+                (0, m) => format!("{m} min"),
+                (h, m) => format!("{h} h {m} min"),
+            };
             let text = if app.lang == omni_core::Lang::De {
-                format!("Neustart in {} Minuten geplant.", left.div_ceil(60))
+                format!("Neustart in {span} geplant.")
             } else {
-                format!("Restart planned in {} minutes.", left.div_ceil(60))
+                format!("Restart planned in {span}.")
             };
             ui.label(RichText::new(text).font(semi(14.0)).color(p.ink));
             if ui.button(tr!(app, "Neustart abbrechen", "Cancel restart")).clicked() {

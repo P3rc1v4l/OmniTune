@@ -310,17 +310,23 @@ impl App {
         let done = if self.persist { omni_sys::restart::schedule(seconds, message) } else { Ok(()) };
         match done {
             Ok(()) => self.remember_restart(Some(cache::now() + u64::from(seconds))),
-            Err(e) => self.log.push((Level::Error, e)),
+            Err(e) => {
+                self.log.push((Level::Error, e));
+                self.show_log = true;
+            }
         }
     }
 
     pub fn cancel_restart(&mut self) {
         let done = if self.persist { omni_sys::restart::cancel() } else { Ok(()) };
-        // Nothing to abort any more is just as good.
-        if let Err(e) = done {
-            self.log.push((Level::Warn, e));
+        match done {
+            Ok(()) => self.remember_restart(None),
+            // The restart may still come: the banner stays.
+            Err(e) => {
+                self.log.push((Level::Error, e));
+                self.show_log = true;
+            }
         }
-        self.remember_restart(None);
     }
 
     fn remember_restart(&mut self, at: Option<u64>) {

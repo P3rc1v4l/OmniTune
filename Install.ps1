@@ -87,7 +87,7 @@ if (Test-Path -LiteralPath $lockDir) {
     }
 }
 $running = @(Get-AppProcess)
-$wasOpen = @($running | Where-Object { ($_.Name -eq 'OmniTune.exe' -and $_.CommandLine -notlike '*--worker*') -or $_.CommandLine -like '*Gui.ps1*' }).Count -gt 0
+$wasOpen = @($running | Where-Object { ($_.Name -eq 'OmniTune.exe' -and $_.CommandLine -notlike '*--worker*' -and $_.CommandLine -notlike '*--notify*') -or $_.CommandLine -like '*Gui.ps1*' }).Count -gt 0
 $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 if ($running.Count) { Start-Sleep -Seconds 1 }
 

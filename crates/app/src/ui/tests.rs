@@ -528,7 +528,7 @@ fn the_own_window_frame_moves_resizes_and_stays_usable_under_a_dialog() {
 fn more_snapshots() {
     let Ok(dir) = std::env::var("OMNI_SNAPSHOT_DIR") else { return };
     type Set = fn(&mut App);
-    let shots: [(&str, [f32; 2], Set); 16] = [
+    let shots: [(&str, [f32; 2], Set); 19] = [
         ("x-start-620", [900.0, 620.0], |_| {}),
         ("x-start-scaled", [600.0, 413.0], |_| {}),
         ("x-updates-scaled", [600.0, 413.0], |a| a.page = Module::Updates),
@@ -567,6 +567,13 @@ fn more_snapshots() {
             report.push(Text::raw("7-Zip"), Status::Failed, Text::raw("Fehler 1603"));
             a.batch.push(super::Done { module: Module::Updates, dry_run: false, report });
         }),
+        ("x-restart", [900.0, 620.0], |a| {
+            let mut report = Report::default();
+            report.push(Text::raw("Treiber"), Status::DoneRebootRequired, Text::default());
+            a.batch.push(super::Done { module: Module::Updates, dry_run: false, report });
+        }),
+        ("x-restart-planned", [900.0, 620.0], |a| a.restart_at = Some(crate::cache::now() + 45_000)),
+        ("x-confirm-update", [900.0, 620.0], |a| a.act(Module::Updates, Action::Update, vec!["Updates|0".into()])),
         ("x-onboarding-look", [900.0, 620.0], |a| a.wizard = Some(super::onboarding::Wizard { step: 1 })),
         ("x-onboarding-safety", [900.0, 620.0], |a| {
             a.wizard = Some(super::onboarding::Wizard { step: 3 });

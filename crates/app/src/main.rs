@@ -66,11 +66,15 @@ fn notify() -> i32 {
         return 0;
     }
     let found = dispatch::scan(Module::Updates, &Ctx::silent());
+    // What was hidden on the start page stays quiet here too.
+    let hidden: Vec<String> =
+        store::user_settings().hidden.into_iter().filter(|h| h.module == Module::Updates).flat_map(|h| h.keys).collect();
     let ids: Vec<String> = found
         .items
         .iter()
         .filter(|i| i.preselect && i.actions.contains(&Action::Update))
         .map(|i| format!("{}@{}", i.id, i.to))
+        .filter(|key| !hidden.contains(key))
         .collect();
     if store::user_is_busy() || !notify::is_news(&ids) {
         return 0;

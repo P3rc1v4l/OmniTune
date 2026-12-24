@@ -1,6 +1,6 @@
 //! Restart at a chosen time through Windows itself, so it also happens with OmniTune closed.
 //! Programs are not forced to close: one with unsaved work may hold the restart up.
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_NO_SHUTDOWN_IN_PROGRESS, HANDLE};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
@@ -71,7 +71,11 @@ pub fn schedule(seconds: u32, message: &str) -> Result<(), String> {
 pub fn cancel() -> Result<(), String> {
     allow_shutdown().map_err(|e| e.message())?;
     // SAFETY: no pointers but the empty machine name.
-    unsafe { AbortSystemShutdownW(PCWSTR::null()) }.map_err(|e| e.message())
+    match unsafe { AbortSystemShutdownW(PCWSTR::null()) } {
+        // Nothing to abort is what was wanted.
+        Err(e) if e.code() == ERROR_NO_SHUTDOWN_IN_PROGRESS.to_hresult() => Ok(()),
+        other => other.map_err(|e| e.message()),
+    }
 }
 
 #[cfg(test)]
@@ -95,5 +99,6 @@ mod tests {
         }
         schedule(36_000, "OmniTune test").expect("schedule");
         cancel().expect("cancel");
+        cancel().expect("nothing left to cancel");
     }
 }
