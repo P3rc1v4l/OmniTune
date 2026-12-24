@@ -23,11 +23,15 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 $programFiles = [Environment]::GetFolderPath('ProgramFiles')
 $programData = [Environment]::GetFolderPath('CommonApplicationData')
-$target = Join-Path $programFiles 'OmniTune'
+$rootKey = 'HKLM:\SOFTWARE\OmniTune'
+$record = Get-ItemProperty -Path $rootKey -ErrorAction SilentlyContinue
+$root = if ($record) { [string]$record.Root } else { '' }
+$target = if ($root) { Join-Path $root 'app' } else { Join-Path $programFiles 'OmniTune' }
+$machineData = if ($root) { Join-Path $root 'data' } else { Join-Path $programData 'OmniTune' }
 $exe = Join-Path $target 'OmniTune.exe'
 
 # Never cut a running installation or cleanup: wait for the lock.
-$lockDir = Join-Path $programData 'OmniTune\private'
+$lockDir = Join-Path $machineData 'private'
 if (Test-Path -LiteralPath $lockDir) {
     $lock = $null
     $deadline = (Get-Date).AddMinutes(10)
@@ -45,7 +49,7 @@ if (Test-Path -LiteralPath $lockDir) {
     $lock.Dispose()
 }
 Get-CimInstance Win32_Process -Filter "Name = 'OmniTune.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.ExecutablePath -like "$target\*" } |
+    Where-Object { ([string]$_.ExecutablePath).StartsWith("$target\", 'OrdinalIgnoreCase') } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
 if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '--remove-schedule' -WindowStyle Hidden -Wait }
@@ -57,16 +61,22 @@ Remove-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OmniTune'
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'OmniTune Updates' -ErrorAction SilentlyContinue
 Remove-Item 'HKCU:\Software\Classes\AppUserModelId\ALERION.OmniTune' -Recurse -Force -ErrorAction SilentlyContinue
 if (-not $KeepData) {
-    foreach ($d in @((Join-Path $programData 'OmniTune'), (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'OmniTune'))) {
+    $data = if ($root) { @($machineData, (Join-Path $root 'user'), (Join-Path $root 'install.log')) }
+    else { @($machineData, (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'OmniTune')) }
+    foreach ($d in $data) {
         # rd does not follow links that may sit in these folders.
-        if (Test-Path -LiteralPath $d) {
+        if (Test-Path -LiteralPath $d -PathType Leaf) { Remove-Item -LiteralPath $d -Force }
+        elseif (Test-Path -LiteralPath $d) {
             Start-Process -FilePath (Join-Path $system32 'cmd.exe') -ArgumentList "/d /c rd /s /q `"$d`"" -WindowStyle Hidden -Wait
         }
     }
 }
 # This script lives in the folder it deletes: remove it from a detached process.
 $targets = @($target, (Join-Path $programFiles 'OmniTune-Update'), "$target.bak", "$target.new")
-$list = ($targets | ForEach-Object { "'$_'" }) -join ','
-$cmd = "Start-Sleep -Seconds 2; foreach (`$t in @($list)) { for (`$i = 0; `$i -lt 5 -and (Test-Path -LiteralPath `$t); `$i++) { Remove-Item -LiteralPath `$t -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1 } }"
+$list = ($targets | ForEach-Object { "'$($_ -replace "'", "''")'" }) -join ','
+# The chosen folder itself goes only when nothing is left in it.
+$last = if ($root) { "; `$r = '$($root -replace "'", "''")'; if ((Test-Path -LiteralPath `$r) -and -not (Get-ChildItem -LiteralPath `$r -Force)) { Remove-Item -LiteralPath `$r -Force }" } else { '' }
+if (-not $KeepData) { Remove-Item -Path $rootKey -Recurse -Force -ErrorAction SilentlyContinue }
+$cmd = "Start-Sleep -Seconds 2; foreach (`$t in @($list)) { for (`$i = 0; `$i -lt 5 -and (Test-Path -LiteralPath `$t); `$i++) { Remove-Item -LiteralPath `$t -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1 } }$last"
 Start-Process -FilePath $ps -WindowStyle Hidden -WorkingDirectory $system32 -ArgumentList "-NoProfile -Command $cmd"
 Write-Host 'OmniTune removed (the program folder is deleted in a few seconds).' -ForegroundColor Green

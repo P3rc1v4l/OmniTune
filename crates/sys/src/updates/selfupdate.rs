@@ -253,7 +253,9 @@ fn start_installer(root: &Path) -> std::io::Result<()> {
 
 fn installed() -> bool {
     std::env::current_exe().is_ok_and(|exe| {
-        exe.starts_with(paths::program_files()) || exe.starts_with(paths::program_files_x86())
+        exe.starts_with(paths::program_files())
+            || exe.starts_with(paths::program_files_x86())
+            || exe.starts_with(paths::install_dir())
     })
 }
 

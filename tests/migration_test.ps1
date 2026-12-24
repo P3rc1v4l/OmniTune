@@ -53,7 +53,7 @@ Check (-not $acl) 'data folder not writable for users'
 
 # ---- a second install over 2.x (what the 2.x self update does), then uninstall
 Expand-Archive -Path $zip -DestinationPath "$old\pkg2" -Force
-$p = Start-Process -FilePath $ps -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$old\pkg2\Install.ps1`" -NoLaunch -Quiet"
+$p = Start-Process -FilePath $ps -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$old\pkg2\Install.ps1`" -NoLaunch -Quiet -Target `"$pf\OmniTune`""
 Check ($p.ExitCode -eq 0 -and (Test-Path "$pf\OmniTune\OmniTune.exe")) 'reinstall over 2.x'
 
 # ---- a real unattended run of the installed program (takes the run lock)
@@ -79,6 +79,35 @@ if ($w.HasExited) {
     Write-Host 'ok   window stays open'
     Stop-Process -Id $w.Id -Force
 }
+
+# ---- move into a chosen folder below one that normal users may rename (like D:\Installationen)
+$base = 'C:\OmniTest'
+New-Item -ItemType Directory -Path "$base\Installationen" -Force | Out-Null
+Set-Content "$base\Installationen\sibling.txt" 'keep'
+& icacls.exe "$base\Installationen" /grant '*S-1-5-11:(OI)(CI)M' /q | Out-Null
+$before = (Get-ChildItem "$env:ProgramData\OmniTune\history\*.json").Count
+$p = Start-Process -FilePath $ps -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$old\pkg2\Install.ps1`" -NoLaunch -Quiet -Target `"$base\Installationen`""
+$r = "$base\Installationen\OmniTune"
+Get-Content "$r\install.log" -ErrorAction SilentlyContinue
+Check ($p.ExitCode -eq 0 -and (Test-Path "$r\app\OmniTune.exe")) 'moved into the chosen folder'
+Check (-not (Test-Path "$pf\OmniTune\OmniTune.exe")) 'old program folder gone after the move'
+Check (-not (Test-Path "$env:ProgramData\OmniTune\machine.json")) 'old data gone after the move'
+Check ((Get-ChildItem "$r\data\history\*.json").Count -eq $before -and (Test-Path "$r\data\machine.json")) 'history and settings moved'
+$task = Get-ScheduledTask -TaskPath '\OmniTune\' -ErrorAction SilentlyContinue
+Check ([bool]$task -and $task.Actions[0].Execute.Trim('"') -eq "$r\app\OmniTune.exe") 'task points to the new place'
+$c = Start-Process -FilePath "$r\app\OmniTune.exe" -ArgumentList '--check-install' -Wait -PassThru
+Check ($c.ExitCode -eq 0) 'the moved copy may elevate'
+$w = @((Get-Acl "$base\Installationen").Access | Where-Object { $_.IdentityReference -like '*Authenticated Users' -and $_.PropagationFlags -ne 'InheritOnly' -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::Delete) })
+Check (-not $w.Count) 'the folder above can no longer be renamed by users'
+$p = Start-Process -FilePath $ps -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$old\pkg2\Install.ps1`" -NoLaunch -Quiet"
+Check ($p.ExitCode -eq 0 -and (Test-Path "$r\data\machine.json") -and -not (Test-Path "$pf\OmniTune\OmniTune.exe")) 'update stays in the chosen folder'
+& $ps -NoProfile -ExecutionPolicy Bypass -File "$r\app\Uninstall.ps1"
+Start-Sleep -Seconds 12
+Check (-not (Test-Path $r)) 'chosen folder removed'
+Check (Test-Path "$base\Installationen\sibling.txt") 'neighbours untouched'
+Check (-not (Test-Path 'HKLM:\SOFTWARE\OmniTune')) 'location record removed'
+$p = Start-Process -FilePath $ps -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$old\pkg2\Install.ps1`" -NoLaunch -Quiet"
+Check ($p.ExitCode -eq 0 -and (Test-Path "$pf\OmniTune\OmniTune.exe")) 'default place again'
 
 # ---- the installer as the self update starts it, while the run lock is held
 $env:OMNI_PACKAGE = $zip

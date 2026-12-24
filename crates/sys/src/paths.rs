@@ -76,13 +76,36 @@ pub fn tool(name: &str) -> PathBuf {
 }
 
 /// Machine wide data, writable by administrators only (see [`crate::store::harden`]).
-pub fn machine_data() -> PathBuf {
+/// The one folder the user chose at installation, if any. Written by the installer to HKLM, so
+/// only an administrator can change it.
+pub fn root() -> Option<PathBuf> {
+    static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let key = windows_registry::LOCAL_MACHINE.open(r"SOFTWARE\OmniTune").ok()?;
+        let path = PathBuf::from(key.get_string("Root").ok()?);
+        (path.is_absolute() && path.parent().is_some()).then_some(path)
+    })
+    .clone()
+}
+
+pub fn default_machine_data() -> PathBuf {
     program_data().join(omni_core::product::NAME)
+}
+
+pub fn default_user_data() -> PathBuf {
+    roaming_app_data().join(omni_core::product::NAME)
+}
+
+pub fn machine_data() -> PathBuf {
+    root().map_or_else(default_machine_data, |r| r.join("data"))
 }
 
 /// Per user data (appearance, caches).
 pub fn user_data() -> PathBuf {
-    roaming_app_data().join(omni_core::product::NAME)
+    match (root(), crate::optimize::native::own_sid()) {
+        (Some(root), Some(sid)) => root.join("user").join(sid),
+        _ => default_user_data(),
+    }
 }
 
 /// The winget execution alias: what a normal user can start (not the package folder itself).
@@ -91,5 +114,5 @@ pub fn user_winget() -> PathBuf {
 }
 
 pub fn install_dir() -> PathBuf {
-    program_files().join(omni_core::product::NAME)
+    root().map_or_else(|| program_files().join(omni_core::product::NAME), |r| r.join("app"))
 }

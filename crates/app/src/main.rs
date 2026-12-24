@@ -94,6 +94,14 @@ fn notify() -> i32 {
 fn migrate() -> std::io::Result<()> {
     use omni_sys::{paths, store};
     store::harden(&paths::machine_data())?;
+    // The installer has just been told to keep everything in one folder.
+    if paths::root().is_some() {
+        omni_sys::migrate::relocate(&paths::default_machine_data(), &paths::machine_data())?;
+        omni_sys::migrate::relocate(&paths::default_user_data(), &paths::user_data())?;
+        if omni_sys::notify::enabled() {
+            omni_sys::notify::set_enabled(true).map_err(std::io::Error::other)?;
+        }
+    }
     let legacy = paths::program_data().join(omni_core::product::LEGACY_DATA);
     if legacy.is_dir() && !store::is_reparse(&legacy) {
         omni_sys::migrate::run(&legacy, &paths::machine_data(), &paths::user_data())?;
@@ -122,6 +130,8 @@ fn main() {
         Some("--apply-schedule") => {
             i32::from(omni_sys::schedule::apply(&omni_sys::store::machine_settings()).is_err())
         }
+        // For the installation test: may this copy ask for administrator rights?
+        Some("--check-install") => i32::from(!omni_sys::store::is_installed_copy()),
         Some("--remove-schedule") => {
             let off = omni_core::settings::MachineSettings::default();
             i32::from(omni_sys::schedule::apply(&off).is_err())

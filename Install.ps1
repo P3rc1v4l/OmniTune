@@ -10,7 +10,7 @@
     no console output.
 #>
 [CmdletBinding()]
-param([switch]$NoLaunch, [switch]$Quiet)
+param([switch]$NoLaunch, [switch]$Quiet, [string]$Target)
 
 # First of all: an elevated PowerShell must not load modules from folders a normal user can write
 # to (Documents comes first by default). No cmdlet may run before this line.
@@ -25,15 +25,16 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     $argList = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     if ($NoLaunch) { $argList += ' -NoLaunch' }
     if ($Quiet) { $argList += ' -Quiet' }
+    if ($Target) { $argList += " -Target `"$($Target.TrimEnd('\'))`"" }
     Start-Process -FilePath $ps -Verb RunAs -ArgumentList $argList
     exit 0
 }
 $programFiles = [Environment]::GetFolderPath('ProgramFiles')
 $programData = [Environment]::GetFolderPath('CommonApplicationData')
-$target = Join-Path $programFiles 'OmniTune'
-$staged = "$target.new"
-$backup = "$target.bak"
-$dataDir = Join-Path $programData 'OmniTune'
+$defaultTarget = Join-Path $programFiles 'OmniTune'
+$rootKey = 'HKLM:\SOFTWARE\OmniTune'
+$record = Get-ItemProperty -Path $rootKey -ErrorAction SilentlyContinue
+$oldRoot = if ($record) { [string]$record.Root } else { '' }
 $legacyDirs = @((Join-Path $programFiles 'Update Center'), (Join-Path $programFiles 'ALERION Update'))
 $legacyData = Join-Path $programData 'UpdateCenter'
 $installLog = Join-Path $programFiles 'OmniTune-install.log'
@@ -60,12 +61,163 @@ foreach ($r in @('VERSION', 'Install.ps1', 'Uninstall.ps1', 'OmniTune.exe', 'src
 }
 $version = (Get-Content -LiteralPath (Join-Path $here 'VERSION') -Raw).Trim()
 
+# ------------------------------------------------------------------ where to: asked once, then remembered
+# <root>\app holds the program, <root>\data what only administrators change, <root>\user\<sid> the rest.
+function Get-RootProblem {
+    param([string]$Path)
+    if ($Path -notmatch '^[A-Za-z]:\\') { return 'Bitte einen vollen Pfad auf einem Laufwerk angeben.' }
+    $drive = [IO.DriveInfo]::new($Path.Substring(0, 3))
+    if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') { return 'Nur fest eingebaute NTFS-Laufwerke.' }
+    $windows = [Environment]::GetFolderPath('Windows')
+    if ($Path.Equals($windows, 'OrdinalIgnoreCase') -or $Path.StartsWith("$windows\", 'OrdinalIgnoreCase')) { return 'Nicht in den Windows-Ordner.' }
+    for ($d = [IO.DirectoryInfo]::new($Path); $d.Parent; $d = $d.Parent) {
+        if ($d.Exists -and ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return "Verkn$([char]0x00fc)pfter Ordner im Pfad: $($d.FullName)" }
+    }
+    if ((Test-Path -LiteralPath $Path) -and (Get-ChildItem -LiteralPath $Path -Force | Where-Object { @('app', 'app.new', 'app.bak', 'data', 'user', 'install.log') -notcontains $_.Name })) {
+        return "Der Ordner enth$([char]0x00e4)lt andere Dateien."
+    }
+    return $null
+}
+function Resolve-Root {
+    param([string]$Path)
+    $full = [IO.Path]::GetFullPath($Path.Trim().Trim('"')).TrimEnd('\')
+    if ((Split-Path $full -Leaf) -ne 'OmniTune') { $full = Join-Path $full 'OmniTune' }
+    return $full
+}
+# A normal program must not be able to swap a folder above the installation: what runs from there
+# runs with administrator rights. Only this folder itself is affected, not what is inside.
+function Protect-Parent {
+    param([string]$Path)
+    $admins = [Security.Principal.SecurityIdentifier]'S-1-5-32-544'
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-0')
+    # Delete, delete children, change permissions, take ownership, generic all
+    $bad = 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000
+    for ($d = [IO.DirectoryInfo]::new($Path).Parent; $d -and $d.Parent; $d = $d.Parent) {
+        $acl = $d.GetAccessControl('Access, Owner')
+        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        $open = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object {
+                $_.AccessControlType -eq 'Allow' -and $trusted -notcontains $_.IdentityReference.Value -and
+                -not ($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
+                ([int]$_.FileSystemRights -band $bad)
+            })
+        $ownerOpen = -not ($trusted -contains $owner -or $owner -like 'S-1-5-80-956008885-*')
+        if (-not $open.Count -and -not $ownerOpen) { continue }
+        Write-InstallLog "Protecting $($d.FullName) (owner $owner, before: $($d.GetAccessControl('Access').Sddl))"
+        $acl.SetAccessRuleProtection($true, $true)
+        $d.SetAccessControl($acl)
+        $acl = $d.GetAccessControl('Access, Owner')
+        foreach ($r in @($acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]))) {
+            if ($r.AccessControlType -ne 'Allow' -or $trusted -contains $r.IdentityReference.Value) { continue }
+            if (($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -or -not ([int]$r.FileSystemRights -band $bad)) { continue }
+            [void]$acl.RemoveAccessRuleSpecific($r)
+            $kept = [Security.AccessControl.FileSystemRights]([int]$r.FileSystemRights -band (-bnot $bad))
+            if ($kept) { $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($r.IdentityReference, $kept, 'Allow')) }
+            if ($r.InheritanceFlags) {
+                $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($r.IdentityReference, $r.FileSystemRights, $r.InheritanceFlags, 'InheritOnly', 'Allow'))
+            }
+        }
+        $acl.SetOwner($admins)
+        $d.SetAccessControl($acl)
+    }
+}
+function Show-FolderDialog {
+    param([string]$Default)
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    [Windows.Forms.Application]::EnableVisualStyles()
+    $f = New-Object Windows.Forms.Form
+    $f.Text = "OmniTune $version installieren"
+    $f.ClientSize = '520,190'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.StartPosition = 'CenterScreen'; $f.TopMost = $true; $f.Font = New-Object Drawing.Font('Segoe UI', 9)
+    $label = New-Object Windows.Forms.Label
+    $label.Text = "Wohin soll OmniTune? Programm und Daten liegen dort zusammen in einem Ordner.`nLiegt er au$([char]0x00df)erhalb von `"Programme`", d$([char]0x00fc)rfen den Ordner dar$([char]0x00fc)ber danach nur noch`nAdministratoren umbenennen oder l$([char]0x00f6)schen (sein Inhalt bleibt wie er ist)."
+    $label.SetBounds(16, 14, 488, 60)
+    $box = New-Object Windows.Forms.TextBox
+    $box.Text = $Default; $box.SetBounds(16, 86, 390, 24)
+    $browse = New-Object Windows.Forms.Button
+    $browse.Text = 'Ordner...'; $browse.SetBounds(414, 85, 90, 27)
+    $browse.Add_Click({
+            $pick = New-Object Windows.Forms.FolderBrowserDialog
+            if ($pick.ShowDialog($f) -eq 'OK') { $box.Text = Resolve-Root $pick.SelectedPath }
+        })
+    $problem = New-Object Windows.Forms.Label
+    $problem.ForeColor = 'Firebrick'; $problem.SetBounds(16, 116, 488, 20)
+    $ok = New-Object Windows.Forms.Button
+    $ok.Text = 'Installieren'; $ok.SetBounds(284, 146, 100, 30)
+    $ok.Add_Click({
+            $path = try { Resolve-Root $box.Text } catch { '' }
+            $why = if ($path -eq $defaultTarget) { $null } else { Get-RootProblem $path }
+            if ($why) { $problem.Text = $why } else { $f.Tag = $path; $f.DialogResult = 'OK' }
+        })
+    $keep = New-Object Windows.Forms.Button
+    $keep.Text = 'Standard (Programme)'; $keep.SetBounds(392, 146, 112, 30); $keep.DialogResult = 'Cancel'
+    $keep.Add_Click({ $f.Tag = $defaultTarget })
+    $f.Controls.AddRange(@($label, $box, $browse, $problem, $ok, $keep))
+    $f.AcceptButton = $ok
+    # Nobody there: carry on with the usual place and ask again next time.
+    $timer = New-Object Windows.Forms.Timer
+    $timer.Interval = 10 * 60 * 1000
+    $timer.Add_Tick({ $f.Close() })
+    $timer.Start()
+    [void]$f.ShowDialog()
+    $timer.Dispose()
+    return $f.Tag
+}
+$root = $oldRoot
+$remember = $false
+if (-not $root) {
+    $choice = $null
+    $unattended = [bool](Get-CimInstance Win32_Process -Filter "Name = 'OmniTune.exe'" | Where-Object { $_.CommandLine -like '*--scheduled*' })
+    if ($Target) {
+        $choice = Resolve-Root $Target
+        if ($choice -ne $defaultTarget) {
+            $why = Get-RootProblem $choice
+            if ($why) { Stop-Install "Target not usable: $why" 3 }
+        }
+    } elseif (-not ($record -and $record.Asked) -and -not $unattended -and -not $env:GITHUB_ACTIONS -and [Environment]::UserInteractive) {
+        $suggest = if (Test-Path -LiteralPath 'D:\Installationen') { 'D:\Installationen\OmniTune' } else { $defaultTarget }
+        $choice = Show-FolderDialog $suggest
+    }
+    if ($choice) {
+        $remember = $true
+        if ($choice -ne $defaultTarget) { $root = $choice }
+    }
+}
+if ($root) {
+    $target = Join-Path $root 'app'
+    $dataDir = Join-Path $root 'data'
+    $installLog = Join-Path $root 'install.log'
+} else {
+    $target = $defaultTarget
+    $dataDir = Join-Path $programData 'OmniTune'
+}
+$staged = "$target.new"
+$backup = "$target.bak"
+# Where the installed version lives now (the same place unless it is being moved).
+$oldTarget = if ($oldRoot) { Join-Path $oldRoot 'app' } else { $defaultTarget }
+$oldData = if ($oldRoot) { Join-Path $oldRoot 'data' } else { Join-Path $programData 'OmniTune' }
+if ($root -and -not $oldRoot) {
+    # New chosen folder: closed to normal programs before anything is written into it.
+    Protect-Parent $root
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    $icacls = Join-Path $system32 'icacls.exe'
+    & $icacls $root /setowner '*S-1-5-32-544' /q | Out-Null
+    & $icacls $root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /q | Out-Null
+    if ($LASTEXITCODE -ne 0) { Stop-Install 'The chosen folder could not be protected.' }
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $mine = Join-Path $root "user\$sid"
+    New-Item -ItemType Directory -Path $mine -Force | Out-Null
+    & $icacls $mine /grant "*${sid}:(OI)(CI)M" /q | Out-Null
+}
+
 # ------------------------------------------------------------------ wait for running operations (old and new)
 $deadline = (Get-Date).AddMinutes($(if ($Quiet) { 60 } else { 1 }))
 function Get-AppProcess {
     Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'OmniTune.exe'" | Where-Object {
         if ($_.ProcessId -eq $PID) { return $false }
-        if ($_.Name -eq 'OmniTune.exe') { return ($_.ExecutablePath -like "$target\*") }
+        if ($_.Name -eq 'OmniTune.exe') {
+            $path = [string]$_.ExecutablePath
+            return [bool](@($target, $oldTarget) | Where-Object { $path.StartsWith("$_\", 'OrdinalIgnoreCase') })
+        }
         $cl = $_.CommandLine
         return [bool]($cl -and @($legacyDirs | Where-Object { $cl -like "*$_\src\*" }).Count)
     }
@@ -76,7 +228,7 @@ while (@(Get-AppProcess | Where-Object { $_.CommandLine -like '*UpdateEngine.ps1
 }
 # Holds the run lock of the running 2.x app/worker; waits while it is busy.
 $runLock = $null
-$lockDir = Join-Path $dataDir 'private'
+$lockDir = Join-Path $oldData 'private'
 if (Test-Path -LiteralPath $lockDir) {
     while (-not $runLock) {
         try { $runLock = [IO.File]::Open((Join-Path $lockDir 'run.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
@@ -123,12 +275,19 @@ try {
 }
 $exe = Join-Path $target 'OmniTune.exe'
 if ($runLock) { $runLock.Dispose(); $runLock = $null }
+# The program reads the chosen folder from here; --migrate then moves the data into it.
+if ($remember) {
+    New-Item -Path $rootKey -Force | Out-Null
+    New-ItemProperty -Path $rootKey -Name Asked -Value 1 -PropertyType DWord -Force | Out-Null
+    if ($root) { New-ItemProperty -Path $rootKey -Name Root -Value $root -PropertyType String -Force | Out-Null }
+}
 
 # ------------------------------------------------------------------ data folder, migration, task
 $m = Start-Process -FilePath $exe -ArgumentList '--migrate' -WindowStyle Hidden -Wait -PassThru
 if ($m.ExitCode -ne 0) {
     Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $backup) { Rename-Item -LiteralPath $backup -NewName (Split-Path $target -Leaf) }
+    if ($remember) { Remove-Item -Path $rootKey -Recurse -Force -ErrorAction SilentlyContinue }
     Stop-Install 'Settings could not be prepared - the previous version was kept.'
 }
 Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
@@ -158,6 +317,11 @@ $props = @{
 foreach ($k in $props.Keys) { New-ItemProperty -Path $uninstallKey -Name $k -Value $props[$k] -PropertyType String -Force | Out-Null }
 New-ItemProperty -Path $uninstallKey -Name NoModify -Value 1 -PropertyType DWord -Force | Out-Null
 New-ItemProperty -Path $uninstallKey -Name NoRepair -Value 1 -PropertyType DWord -Force | Out-Null
+
+# The program has moved: the old copy goes.
+if ($oldTarget -ne $target -and (Test-Path -LiteralPath $oldTarget)) {
+    Start-Process -FilePath (Join-Path $system32 'cmd.exe') -ArgumentList "/d /c rd /s /q `"$oldTarget`"" -WindowStyle Hidden -Wait
+}
 
 # ------------------------------------------------------------------ remove 1.x (the new version is installed)
 foreach ($tp in @('\UpdateCenter\', '\ALERION\')) {

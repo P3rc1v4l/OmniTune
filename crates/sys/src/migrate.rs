@@ -259,3 +259,51 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// Moves the data of an earlier place into the chosen folder. What is already there wins. The old
+/// folder goes only after everything has been copied; links are neither followed nor copied.
+pub fn relocate(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    if from == to || !from.is_dir() || crate::store::is_reparse(from) {
+        return Ok(());
+    }
+    copy_tree(from, to, true)?;
+    std::fs::remove_dir_all(from)
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path, top: bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        // The run lock and the temporary files belong to the old place.
+        if crate::store::is_reparse(&source) || top && ["private", "tmp"].iter().any(|n| entry.file_name() == *n) {
+            continue;
+        }
+        if source.is_dir() {
+            copy_tree(&source, &target, false)?;
+        } else if !target.exists() {
+            std::fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod relocate_tests {
+    #[test]
+    fn data_moves_and_newer_files_stay() {
+        let base = std::env::temp_dir().join(format!("omni-relocate-{}", std::process::id()));
+        let (old, new) = (base.join("old"), base.join("new"));
+        std::fs::create_dir_all(old.join("history")).unwrap();
+        std::fs::create_dir_all(old.join("private")).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("history").join("1.json"), "one").unwrap();
+        std::fs::write(old.join("machine.json"), "old").unwrap();
+        std::fs::write(new.join("machine.json"), "new").unwrap();
+        super::relocate(&old, &new).unwrap();
+        assert!(!old.exists() && !new.join("private").exists());
+        assert_eq!(std::fs::read_to_string(new.join("history").join("1.json")).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(new.join("machine.json")).unwrap(), "new");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}
