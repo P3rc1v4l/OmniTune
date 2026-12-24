@@ -14,10 +14,10 @@
 - Updates je Programm priorisieren
 
 ## ✅ Recently Shipped
+- v3.2.0: Ruhigere Oberfläche und frei wählbarer Installationsordner
 - v3.1.0: Hinweis auf neue Updates, Neustart zur Wunschzeit, Einstellungen sichern
 - v3.0.0: Neue Oberfläche, Einrichtungsassistent, viel mehr Einstellungen, schnellerer Start
 - v2.1.0: Leistungs-Check, Netzwerktest und „Alles zurücknehmen“
-- v2.0.2: Überall OmniTune, auch beim Download
 
 ---
 <!--

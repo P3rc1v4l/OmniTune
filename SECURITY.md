@@ -13,6 +13,7 @@ Fixes are shipped as a new release, which installed copies can pick up through t
 | Least privilege | The window runs without administrator rights. A separate elevated worker starts only when an action needs it, only from the installed copy, and ends after 20 idle minutes |
 | Worker channel | Named pipe with a random name; both ends check that the other side is the installed program. The worker accepts a fixed set of operations with validated ids, never commands or paths |
 | Elevated environment | The environment of an elevated process is rebuilt from values Windows reports; inherited variables are dropped. Temporary files go to a protected folder |
+| Chosen install folder | Its location is stored in HKLM, writable by administrators only. `app` and `data` are read only for users. Folders above it that a normal user could rename or delete are restricted to administrators for that one folder (contents keep their rights) |
 | Program and data folders | `Program Files\OmniTune` and `ProgramData\OmniTune` are writable by administrators only. A folder planted there beforehand is moved aside, not reused |
 | Scheduled maintenance | Fixed command line; what it does comes from the protected settings |
 | Update notice | Off by default. A per user Run entry, not elevated; it only scans, shows a notification and ends |

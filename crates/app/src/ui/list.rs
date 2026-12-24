@@ -10,7 +10,7 @@ use super::theme::{Palette, semi};
 use super::{App, shell, tr, widgets};
 
 fn row_height(app: &App) -> f32 {
-    if app.user.density == Density::Compact { 40.0 } else { 50.0 }
+    if app.user.density == Density::Compact { 28.0 } else { 34.0 }
 }
 
 pub fn action_label(lang: Lang, a: Action) -> &'static str {
@@ -60,10 +60,27 @@ fn purpose(app: &App, module: Module) -> &'static str {
     }
 }
 
+/// Tabs or the page name on the left, the filter on the right: one row for both.
 fn header(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
-    widgets::title(ui, p, shell::module_label(app, module), 21.0);
-    widgets::quiet(ui, p, purpose(app, module));
-    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if !shell::tabs(app, ui, p) {
+            let title = ui.label(RichText::new(shell::module_label(app, module)).font(semi(16.0)).color(p.ink));
+            title.on_hover_text(purpose(app, module));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !app.filter.is_empty() && ui.button(icon::X).on_hover_text(tr!(app, "Filter leeren", "Clear filter")).clicked() {
+                app.filter.clear();
+            }
+            let hint = format!("{}  {}", icon::FUNNEL_SIMPLE, tr!(app, "Diese Liste filtern", "Filter this list"));
+            ui.add(egui::TextEdit::singleline(&mut app.filter).hint_text(hint).desired_width(200.0));
+        });
+    });
+    ui.add_space(4.0);
+}
+
+/// The width of the name column: from the row alone, so every description starts at the same place.
+fn name_width(row: f32) -> f32 {
+    (row * 0.32).clamp(140.0, 320.0)
 }
 
 enum Row {
@@ -232,15 +249,15 @@ fn row(app: &mut App, ui: &mut Ui, p: &Palette, module: Module, index: usize) {
     let fill = if focused {
         p.signal_soft
     } else if response.hovered() || response.has_focus() {
-        p.surface2
-    } else {
         p.surface
+    } else {
+        egui::Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), CornerRadius::same(8), fill);
+    ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), CornerRadius::same(4), fill);
 
     let mut toggle_tick = false;
     let mut chosen: Option<Action> = None;
-    let mut child = ui.new_child(egui::UiBuilder::new().scope_id(id.with("content")).max_rect(rect.shrink2(vec2(10.0, 4.0))).layout(Layout::left_to_right(Align::Center)));
+    let mut child = ui.new_child(egui::UiBuilder::new().scope_id(id.with("content")).max_rect(rect.shrink2(vec2(10.0, 2.0))).layout(Layout::left_to_right(Align::Center)));
     if let Some(on) = item.on {
         // Toggle rows: startup entries and tweaks.
         let next = if on {
@@ -281,10 +298,15 @@ fn row(app: &mut App, ui: &mut Ui, p: &Palette, module: Module, index: usize) {
         if let Some((severity, text)) = &item.tag {
             widgets::pill(ui, p, *severity, text.get(lang));
         }
-        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.add(egui::Label::new(RichText::new(item.title.get(lang)).font(semi(13.5)).color(p.ink)).truncate().selectable(false));
-            ui.add(egui::Label::new(RichText::new(item.subtitle.get(lang)).small().color(p.quiet)).truncate().selectable(false));
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let width = name_width(rect.width()).min(ui.available_width());
+            ui.allocate_ui_with_layout(vec2(width, ui.available_height()), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_width(width);
+                ui.add(egui::Label::new(RichText::new(item.title.get(lang)).color(p.ink)).truncate().selectable(false));
+            });
+            if ui.available_width() > 60.0 {
+                ui.add(egui::Label::new(RichText::new(item.subtitle.get(lang)).color(p.quiet)).truncate().selectable(false));
+            }
         });
     });
 
@@ -320,13 +342,7 @@ pub fn page(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
     }
     header(app, ui, p, module);
     toolbar(app, ui, p, module);
-    ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let hint = format!("{}  {}", icon::FUNNEL_SIMPLE, tr!(app, "Diese Liste filtern", "Filter this list"));
-        ui.add(egui::TextEdit::singleline(&mut app.filter).hint_text(hint).desired_width(260.0));
-        if !app.filter.is_empty() && ui.button(icon::X).on_hover_text(tr!(app, "Filter leeren", "Clear filter")).clicked() {
-            app.filter.clear();
-        }
         let state = app.modules.get(&module);
         let scanning = state.is_some_and(|s| s.scanning);
         let stale = state.and_then(|s| s.stale);
@@ -345,9 +361,9 @@ pub fn page(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
             widgets::quiet(ui, p, tr!(app, "Wird neu geprüft …", "Rescanning …"));
         }
     });
-    ui.add_space(4.0);
     let lang = app.lang;
     let height = row_height(app);
+    let (name, description) = (tr!(app, "Name", "Name"), tr!(app, "Beschreibung", "Description"));
     let needle = app.filter.trim().to_lowercase();
     let state = app.state(module);
     let Some(result) = &state.result else {
@@ -380,13 +396,27 @@ pub fn page(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
         return;
     }
     ui.spacing_mut().item_spacing.y = 0.0;
+    // Column titles, aligned with what the rows below show.
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let left = head.left()
+        + match module {
+            Module::Optimize => 94.0,
+            Module::Startup => 64.0,
+            m if bulk(m).is_some() => 50.0,
+            _ => 14.0,
+        };
+    let font = egui::FontId::proportional(12.0);
+    ui.painter().text(egui::pos2(left, head.center().y), egui::Align2::LEFT_CENTER, name, font.clone(), p.quiet);
+    let second = left + name_width(head.width()) + 8.0;
+    ui.painter().text(egui::pos2(second, head.center().y), egui::Align2::LEFT_CENTER, description, font, p.quiet);
+    ui.painter().hline(head.x_range(), head.bottom(), egui::Stroke::new(1.0, p.line));
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, rows.len(), |ui, range| {
         for r in &rows[range] {
             match r {
                 Row::Group(name, count) => {
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
                     ui.painter().text(
-                        rect.left_bottom() + vec2(4.0, -8.0),
+                        rect.left_bottom() + vec2(10.0, -6.0),
                         egui::Align2::LEFT_BOTTOM,
                         format!("{name}  ·  {count}"),
                         semi(12.5),

@@ -685,10 +685,13 @@ impl App {
             shell::status_bar(self, ui, &p);
             shell::sidebar(self, ui, &p);
             list::detail_panel(self, ui, &p);
-            let frame = egui::Frame::new().fill(p.ground).inner_margin(egui::Margin::symmetric(22, 14));
+            let frame = egui::Frame::new().fill(p.ground).inner_margin(egui::Margin::symmetric(14, 8));
             egui::CentralPanel::default().frame(frame).show(ui, |ui| match self.page {
                 Module::Overview => start::page(self, ui, &p),
-                Module::History => pages::history(self, ui, &p),
+                Module::History => {
+                    ui.horizontal(|ui| shell::tabs(self, ui, &p));
+                    pages::history(self, ui, &p);
+                }
                 Module::Settings => settings::page(self, ui, &p),
                 module => list::page(self, ui, &p, module),
             });

@@ -295,14 +295,13 @@ fn hero(app: &mut App, ui: &mut Ui, p: &Palette, found: &[Recommendation]) {
     let attention = states.iter().filter(|h| **h == Health::Attention).count();
     let scanning = SCAN_MODULES.iter().filter(|m| app.modules.get(m).is_some_and(|s| s.scanning)).count();
     let known = good + attention;
-    widgets::card(p).inner_margin(egui::Margin::same(20)).show(ui, |ui| {
+    widgets::card(p).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let color = if attention == 0 && known == AREAS.len() { p.good } else { p.signal };
-            widgets::ring(ui, p, good as f32 / AREAS.len() as f32, color, &format!("{good}/{}", AREAS.len()), 104.0);
+            widgets::ring(ui, p, good as f32 / AREAS.len() as f32, color, &format!("{good}/{}", AREAS.len()), 76.0);
             ui.add_space(14.0);
             ui.vertical(|ui| {
-                ui.add_space(10.0);
                 let headline = if scanning > 0 {
                     tr!(app, "Dein PC wird geprüft …", "Checking your PC …").to_string()
                 } else if known < AREAS.len() {
@@ -314,7 +313,7 @@ fn hero(app: &mut App, ui: &mut Ui, p: &Palette, found: &[Recommendation]) {
                 } else {
                     format!("{attention} {}", tr!(app, "Bereiche brauchen Aufmerksamkeit", "areas need attention"))
                 };
-                ui.label(RichText::new(headline).font(semi(21.0)).color(p.ink));
+                ui.label(RichText::new(headline).font(semi(17.0)).color(p.ink));
                 let note = if scanning > 0 {
                     format!("{} {} {}", SCAN_MODULES.len() - scanning, tr!(app, "von", "of"), SCAN_MODULES.len())
                         + tr!(app, " Prüfungen fertig. Du kannst schon loslegen.", " checks done. You can start already.")
@@ -342,38 +341,39 @@ fn hero(app: &mut App, ui: &mut Ui, p: &Palette, found: &[Recommendation]) {
     });
 }
 
+/// One step as a row; the only filled button of the page is "do everything" above.
 fn recommendation(app: &mut App, ui: &mut Ui, p: &Palette, r: &Recommendation) {
-    widgets::card(p).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            let (color, back) = match r.severity {
-                Severity::Neutral => (p.signal, p.signal_soft),
-                s => p.severity(s),
-            };
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, egui::CornerRadius::same(10), back);
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, shell::module_icon(r.module), egui::FontId::proportional(21.0), color);
-            ui.add_space(6.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !r.jobs.is_empty() && widgets::primary(ui, p, tr!(app, "Ausführen", "Run"), app.running.is_none()).clicked() {
-                    ask(app, r.title.clone(), r.lines.clone(), r.jobs.clone());
-                }
-                if ui.button(tr!(app, "Ansehen", "Look")).clicked() {
-                    go(app, r.module);
-                }
-                let help = tr!(app, "Ausblenden, bis etwas Neues dazukommt", "Hide until something new turns up");
-                if r.severity != Severity::Critical && ui.button(icon::EYE_SLASH).on_hover_text(help).clicked() {
-                    hide(app, r.module, &r.keys);
-                }
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(egui::Label::new(RichText::new(&r.title).font(semi(14.5)).color(p.ink)).truncate());
-                    ui.add(egui::Label::new(RichText::new(&r.why).color(p.ink2)).wrap());
-                    ui.label(RichText::new(&r.undo).small().color(p.quiet));
-                });
+    ui.horizontal(|ui| {
+        ui.set_min_height(44.0);
+        let color = match r.severity {
+            Severity::Neutral => p.signal,
+            s => p.severity(s).0,
+        };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, shell::module_icon(r.module), egui::FontId::proportional(19.0), color);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !r.jobs.is_empty() && widgets::button(ui, tr!(app, "Ausführen", "Run"), app.running.is_none()).clicked() {
+                ask(app, r.title.clone(), r.lines.clone(), r.jobs.clone());
+            }
+            if ui.button(tr!(app, "Ansehen", "Look")).clicked() {
+                go(app, r.module);
+            }
+            let help = tr!(app, "Ausblenden, bis etwas Neues dazukommt", "Hide until something new turns up");
+            if r.severity != Severity::Critical && ui.button(icon::EYE_SLASH).on_hover_text(help).clicked() {
+                hide(app, r.module, &r.keys);
+            }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(egui::Label::new(RichText::new(&r.title).font(semi(13.5)).color(p.ink)).truncate())
+                    .on_hover_text(&r.undo);
+                ui.add(egui::Label::new(RichText::new(&r.why).small().color(p.quiet)).truncate())
+                    .on_hover_text(&r.why);
             });
         });
     });
+    let line = ui.max_rect().x_range();
+    let y = ui.cursor().top();
+    ui.painter().hline(line, y, egui::Stroke::new(1.0, p.line));
 }
 
 fn area(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
@@ -416,7 +416,7 @@ fn area(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
     let click = ui.interact(response.rect, ui.scope_id().with(("area", module)), egui::Sense::click());
     click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, shell::module_label(app, module)));
     if click.hovered() || click.has_focus() {
-        ui.painter().rect_stroke(response.rect, egui::CornerRadius::same(14), egui::Stroke::new(1.0, p.signal), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(response.rect, egui::CornerRadius::same(6), egui::Stroke::new(1.0, p.signal), egui::StrokeKind::Inside);
     }
     if click.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         go(app, module);
@@ -549,31 +549,28 @@ fn restart_card(app: &mut App, ui: &mut Ui, p: &Palette) {
     ui.add_space(10.0);
 }
 
-/// Shown once after an update.
-const NEWS: [(&str, &str); 4] = [
-    ("Empfehlungen lassen sich ausblenden, bis etwas Neues dazukommt.", "Recommendations can be hidden until something new turns up."),
-    ("Neustart nach Updates sofort oder zur Wunschzeit.", "Restart after updates now or at a time of your choice."),
-    ("Auf Wunsch ein Hinweis beim Anmelden, wenn Updates da sind (Einstellungen, Wartung).", "If you like, a note at sign-in when updates are waiting (Settings, Maintenance)."),
-    ("Einstellungen sichern und wieder einlesen (Einstellungen, Daten).", "Export and import settings (Settings, Data)."),
+/// Shown once after an update, as the tooltip of one line.
+const NEWS: [(&str, &str); 3] = [
+    ("Ruhigere Oberfläche: fünf Bereiche, Reiter und schlanke Listen.", "Calmer window: five areas, tabs and slim lists."),
+    ("Beim Installieren wählst du den Ordner für Programm und Daten.", "At installation you choose the folder for program and data."),
+    ("Unter „Aufräumen“ liegen jetzt auch Programme und Autostart, unter „Optimieren“ die Sicherheit.", "Programs and startup now live under \"Clean up\", security under \"Optimise\"."),
 ];
 
 fn news_card(app: &mut App, ui: &mut Ui, p: &Palette) {
     if app.user.seen_version == product::VERSION {
         return;
     }
-    widgets::card(p).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        widgets::title(ui, p, &format!("{} {}", tr!(app, "Neu in Version", "New in version"), product::VERSION), 15.0);
-        for (de, en) in NEWS {
-            let line = if app.lang == omni_core::Lang::De { de } else { en };
-            ui.add(egui::Label::new(RichText::new(format!("•  {line}")).color(p.ink2)).wrap());
-        }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(icon::INFO).color(p.signal));
+        let lines: Vec<&str> = NEWS.iter().map(|(de, en)| if app.lang == omni_core::Lang::De { *de } else { *en }).collect();
+        let label = format!("{} {}", tr!(app, "Neu in Version", "New in version"), product::VERSION);
+        ui.label(RichText::new(label).color(p.ink2)).on_hover_text(lines.join("\n"));
         if ui.button(tr!(app, "Verstanden", "Got it")).clicked() {
             app.user.seen_version = product::VERSION.into();
             app.save_user();
         }
     });
-    ui.add_space(10.0);
+    ui.add_space(6.0);
 }
 
 /// What the program has done for this PC, from the history.

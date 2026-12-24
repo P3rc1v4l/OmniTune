@@ -5,11 +5,7 @@ use omni_core::Severity;
 use super::theme::{Palette, semi};
 
 pub fn card(p: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(egui::Margin::same(14))
+    egui::Frame::new().fill(p.surface).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(12))
 }
 
 pub fn title(ui: &mut Ui, p: &Palette, text: &str, size: f32) {
@@ -66,17 +62,19 @@ pub fn switch(ui: &mut Ui, p: &Palette, on: bool, enabled: bool, label: &str) ->
 /// icon stays and the label becomes its tooltip.
 #[allow(clippy::too_many_arguments)]
 pub fn nav(ui: &mut Ui, p: &Palette, icon: &str, label: &str, selected: bool, badge: Option<String>, busy: bool, collapsed: bool) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
-    let fill = if selected {
-        p.signal_soft
-    } else if response.hovered() || response.has_focus() {
+    let fill = if selected || response.hovered() || response.has_focus() {
         p.surface2
     } else {
         Color32::TRANSPARENT
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(8), fill);
+    painter.rect_filled(rect, CornerRadius::same(5), fill);
+    if selected {
+        let mark = Rect::from_center_size(rect.left_center() + vec2(1.5, 0.0), vec2(3.0, 16.0));
+        painter.rect_filled(mark, CornerRadius::same(2), p.signal);
+    }
     let fg = if selected { p.signal } else { p.ink2 };
     if collapsed {
         painter.text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(19.0), fg);
@@ -87,13 +85,13 @@ pub fn nav(ui: &mut Ui, p: &Palette, icon: &str, label: &str, selected: bool, ba
     }
     painter.text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(18.0), fg);
     let font = if selected { semi(13.5) } else { FontId::proportional(13.5) };
-    painter.text(rect.left_center() + vec2(40.0, 0.0), Align2::LEFT_CENTER, label, font, if selected { p.signal } else { p.ink });
+    painter.text(rect.left_center() + vec2(40.0, 0.0), Align2::LEFT_CENTER, label, font, p.ink);
     if busy {
         painter.circle_filled(rect.right_center() - vec2(14.0, 0.0), 4.0, p.signal);
     } else if let Some(b) = badge {
         let galley = painter.layout_no_wrap(b, semi(11.0), p.signal);
         let pill = Rect::from_center_size(rect.right_center() - vec2(14.0 + galley.size().x / 2.0, 0.0), galley.size() + vec2(12.0, 4.0));
-        let back = if selected { p.surface } else { p.signal_soft };
+        let back = p.signal_soft;
         painter.rect_filled(pill, CornerRadius::same(9), back);
         painter.galley(pill.center() - galley.size() / 2.0, galley, p.signal);
     }

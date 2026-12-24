@@ -2303,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "omni-app"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "eframe",
  "egui-phosphor",
@@ -2319,7 +2319,7 @@ dependencies = [
 
 [[package]]
 name = "omni-core"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "regex",
  "serde",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "omni-sys"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "omni-core",
  "regex",

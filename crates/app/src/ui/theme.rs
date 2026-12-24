@@ -1,5 +1,4 @@
-//! Newcas colour tokens: warm paper (light) and graphite (dark), one signal colour, colour only
-//! for state. The only place with colour values.
+//! Colour tokens: flat neutral greys, one signal colour, colour only for state. The only place with colour values.
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Theme};
 use omni_core::Severity;
 use omni_core::settings::{Accent, Density, ThemeChoice, UserSettings};
@@ -49,48 +48,49 @@ pub fn accent_colors(accent: Accent, dark: bool) -> (Color32, Color32, Color32) 
 
 pub fn palette(dark: bool, accent: Accent) -> Palette {
     let (signal, signal_soft, on_signal) = accent_colors(accent, dark);
+    // Flat neutral greys: the content is one plain surface, the frame around it a shade off.
     if dark {
         Palette {
             dark,
-            ground: c(0x0E1013),
-            surface: c(0x15181D),
-            surface2: c(0x1C2027),
-            line: c(0x252A32),
-            line_strong: c(0x343A45),
-            ink: c(0xEEF0F3),
-            ink2: c(0xC3C8D1),
-            quiet: c(0x8D94A0),
+            ground: c(0x1C1C1C),
+            surface: c(0x242424),
+            surface2: c(0x2E2E2E),
+            line: c(0x333333),
+            line_strong: c(0x4A4A4A),
+            ink: c(0xF2F2F2),
+            ink2: c(0xCCCCCC),
+            quiet: c(0x9C9C9C),
             signal,
             signal_soft,
             on_signal,
-            good: c(0x5CC58A),
-            good_soft: c(0x15301F),
+            good: c(0x6CCB8E),
+            good_soft: c(0x1F3527),
             warn: c(0xE5B04F),
-            warn_soft: c(0x352A14),
-            crit: c(0xF07B72),
-            crit_soft: c(0x3A1D1B),
+            warn_soft: c(0x3A2F1A),
+            crit: c(0xF4877D),
+            crit_soft: c(0x40221F),
             veil: Color32::from_black_alpha(150),
         }
     } else {
         Palette {
             dark,
-            ground: c(0xF3F1EC),
-            surface: c(0xFBFAF7),
-            surface2: c(0xEFECE5),
-            line: c(0xE2DED4),
-            line_strong: c(0xCFC9BC),
-            ink: c(0x16181D),
-            ink2: c(0x3D424C),
-            quiet: c(0x5B606A),
+            ground: c(0xFFFFFF),
+            surface: c(0xF5F5F5),
+            surface2: c(0xEBEBEB),
+            line: c(0xE4E4E4),
+            line_strong: c(0xC6C6C6),
+            ink: c(0x1A1A1A),
+            ink2: c(0x404040),
+            quiet: c(0x5C5C5C),
             signal,
             signal_soft,
             on_signal,
             good: c(0x276A3E),
-            good_soft: c(0xDCEEE1),
+            good_soft: c(0xE0F0E5),
             warn: c(0x85520A),
-            warn_soft: c(0xF5EAD6),
+            warn_soft: c(0xF7ECD8),
             crit: c(0xB4322C),
-            crit_soft: c(0xF6E1DE),
+            crit_soft: c(0xF8E4E2),
             veil: Color32::from_black_alpha(110),
         }
     }
@@ -147,8 +147,8 @@ pub fn apply(ctx: &egui::Context, user: &UserSettings) {
         v.panel_fill = p.ground;
         v.window_fill = p.surface;
         v.window_stroke = Stroke::new(1.0, p.line_strong);
-        v.window_corner_radius = CornerRadius::same(14);
-        v.menu_corner_radius = CornerRadius::same(8);
+        v.window_corner_radius = CornerRadius::same(8);
+        v.menu_corner_radius = CornerRadius::same(6);
         v.extreme_bg_color = p.surface;
         v.faint_bg_color = p.surface2;
         v.hyperlink_color = p.signal;
@@ -156,7 +156,7 @@ pub fn apply(ctx: &egui::Context, user: &UserSettings) {
         v.error_fg_color = p.crit;
         v.selection.bg_fill = p.signal_soft;
         v.selection.stroke = Stroke::new(1.0, p.signal);
-        let r = CornerRadius::same(8);
+        let r = CornerRadius::same(5);
         let w = &mut v.widgets;
         w.noninteractive.fg_stroke = Stroke::new(1.0, p.ink2);
         w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
@@ -175,15 +175,18 @@ pub fn apply(ctx: &egui::Context, user: &UserSettings) {
             state.corner_radius = r;
             state.expansion = 0.0;
         }
+        // Buttons at rest are outlines only, as in a tool bar; checkboxes and fields keep a fill.
+        w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        w.inactive.bg_stroke = Stroke::new(1.0, p.line_strong);
         ctx.set_visuals_of(theme, v);
         ctx.style_mut_of(theme, |s| {
             s.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
             s.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
             s.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
             s.text_styles.insert(TextStyle::Heading, semi(20.0));
-            s.spacing.button_padding = if compact { egui::vec2(10.0, 3.0) } else { egui::vec2(12.0, 6.0) };
+            s.spacing.button_padding = if compact { egui::vec2(10.0, 3.0) } else { egui::vec2(12.0, 4.0) };
             s.spacing.item_spacing = if compact { egui::vec2(6.0, 4.0) } else { egui::vec2(8.0, 6.0) };
-            s.spacing.interact_size.y = if compact { 26.0 } else { 30.0 };
+            s.spacing.interact_size.y = if compact { 24.0 } else { 28.0 };
             s.animation_time = if user.animations { 0.12 } else { 0.0 };
         });
     }

@@ -197,8 +197,6 @@ pub fn history(app: &mut App, ui: &mut Ui, p: &Palette) {
         widgets::quiet(ui, p, tr!(app, "Noch keine Vorgänge.", "No operations yet."));
         return;
     }
-    widgets::title(ui, p, tr!(app, "Verlauf", "History"), 21.0);
-    widgets::quiet(ui, p, tr!(app, "Alles, was OmniTune getan hat, mit Ergebnis und Protokoll.", "Everything OmniTune has done, with result and log."));
     let hint = tr!(app, "Verlauf filtern", "Filter history");
     ui.add(egui::TextEdit::singleline(&mut app.filter).hint_text(hint).desired_width(260.0));
     ui.add_space(6.0);

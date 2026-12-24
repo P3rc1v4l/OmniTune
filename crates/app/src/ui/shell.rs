@@ -154,55 +154,70 @@ pub fn window_edges(ctx: &egui::Context) {
     }
 }
 
-fn entry(app: &mut App, ui: &mut Ui, p: &Palette, module: Module, collapsed: bool) {
-    let state = app.modules.get(&module);
-    let busy = state.is_some_and(|s| s.scanning) || app.running.as_ref().is_some_and(|r| r.module == module);
-    let badge = state.filter(|s| s.stale.is_none()).and_then(|s| pages::badge(module, s));
-    let label = module_label(app, module);
-    if widgets::nav(ui, p, module_icon(module), label, app.page == module, badge, busy, collapsed).clicked() {
-        app.open(module);
+/// The five places of the sidebar; where one holds several pages they appear as tabs on top.
+pub const AREAS: [&[Module]; 5] = [
+    &[Module::Overview],
+    &[Module::Updates],
+    &[Module::Cleanup, Module::Programs, Module::Startup],
+    &[Module::Optimize, Module::Security],
+    &[Module::System, Module::History],
+];
+
+pub fn area_of(module: Module) -> Option<&'static [Module]> {
+    AREAS.into_iter().find(|a| a.contains(&module))
+}
+
+fn area_label(app: &App, area: &[Module]) -> &'static str {
+    match area[0] {
+        Module::Cleanup => tr!(app, "Aufräumen", "Clean up"),
+        Module::Optimize => tr!(app, "Optimieren", "Optimise"),
+        Module::System => tr!(app, "Mein PC", "My PC"),
+        m => module_label(app, m),
     }
 }
 
-fn group(ui: &mut Ui, p: &Palette, title: &str, collapsed: bool) {
-    // A low window keeps every entry visible and drops the headings.
-    if collapsed || ui.ctx().content_rect().height() < 660.0 {
-        ui.add_space(3.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().hline(rect.shrink2(vec2(8.0, 0.0)).x_range(), rect.center().y, Stroke::new(1.0, p.line));
-        ui.add_space(3.0);
-    } else {
-        ui.add_space(12.0);
-        ui.label(RichText::new(format!("  {title}")).font(semi(10.5)).color(p.quiet));
+/// The name of a page among its neighbours.
+pub fn tab_label(app: &App, module: Module) -> &'static str {
+    match module {
+        Module::Cleanup => tr!(app, "Dateien", "Files"),
+        Module::Optimize => "Windows",
+        Module::System => tr!(app, "Hardware", "Hardware"),
+        m => module_label(app, m),
+    }
+}
+
+fn busy(app: &App, module: Module) -> bool {
+    app.modules.get(&module).is_some_and(|s| s.scanning) || app.running.as_ref().is_some_and(|r| r.module == module)
+}
+
+pub fn badge(app: &App, module: Module) -> Option<String> {
+    app.modules.get(&module).filter(|s| s.stale.is_none()).and_then(|s| pages::badge(module, s))
+}
+
+fn entry(app: &mut App, ui: &mut Ui, p: &Palette, area: &[Module], collapsed: bool) {
+    let selected = area.contains(&app.page);
+    let working = area.iter().any(|m| busy(app, *m));
+    let total: usize = area.iter().filter_map(|m| badge(app, *m)?.parse::<usize>().ok()).sum();
+    let count = (total > 0).then(|| total.to_string());
+    let label = area_label(app, area);
+    if widgets::nav(ui, p, module_icon(area[0]), label, selected, count, working, collapsed).clicked() && !selected {
+        app.open(area[0]);
     }
 }
 
 pub fn sidebar(app: &mut App, ui: &mut Ui, p: &Palette) {
     // Narrow windows collapse it, so the lists keep their room.
     let collapsed = app.user.sidebar_collapsed || ui.ctx().content_rect().width() < 820.0;
-    let width = if collapsed { 56.0 } else { 224.0 };
+    let width = if collapsed { 52.0 } else { 188.0 };
     egui::Panel::left("nav")
         .exact_size(width)
         .resizable(false)
-        .frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(8, 6)))
+        .frame(egui::Frame::new().fill(p.surface).inner_margin(egui::Margin::symmetric(6, 6)))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let bottom = 76.0;
-            egui::ScrollArea::vertical().max_height((ui.available_height() - bottom).max(80.0)).auto_shrink(false).show(ui, |ui| {
-                entry(app, ui, p, Module::Overview, collapsed);
-                let groups: [(&str, &[Module]); 4] = [
-                    (tr!(app, "AKTUELL HALTEN", "KEEP CURRENT"), &[Module::Updates, Module::Programs]),
-                    (tr!(app, "AUFRÄUMEN", "CLEAN UP"), &[Module::Cleanup, Module::Startup]),
-                    (tr!(app, "EINSTELLEN", "ADJUST"), &[Module::Optimize, Module::Security]),
-                    (tr!(app, "MEIN PC", "MY PC"), &[Module::System, Module::History]),
-                ];
-                for (title, modules) in groups {
-                    group(ui, p, title, collapsed);
-                    for &module in modules {
-                        entry(app, ui, p, module, collapsed);
-                    }
-                }
-            });
+            for area in AREAS {
+                entry(app, ui, p, area, collapsed);
+            }
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 let (glyph, label) = if app.user.sidebar_collapsed {
                     (icon::CARET_DOUBLE_RIGHT, tr!(app, "Leiste ausklappen", "Expand sidebar"))
@@ -213,9 +228,36 @@ pub fn sidebar(app: &mut App, ui: &mut Ui, p: &Palette) {
                     app.user.sidebar_collapsed = !app.user.sidebar_collapsed;
                     app.save_user();
                 }
-                entry(app, ui, p, Module::Settings, collapsed);
+                entry(app, ui, p, &[Module::Settings], collapsed);
             });
         });
+}
+
+/// Tabs of an area with several pages. Returns false where the area has only one.
+pub fn tabs(app: &mut App, ui: &mut Ui, p: &Palette) -> bool {
+    let Some(area) = area_of(app.page).filter(|a| a.len() > 1) else { return false };
+    for &module in area {
+        let selected = app.page == module;
+        let mut text = tab_label(app, module).to_string();
+        if let Some(n) = badge(app, module) {
+            text = format!("{text}  {n}");
+        }
+        let color = if selected { p.ink } else { p.quiet };
+        let galley = ui.painter().layout_no_wrap(text.clone(), semi(14.0), color);
+        let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 30.0), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, tab_label(app, module)));
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(rect, CornerRadius::same(5), p.surface2);
+        }
+        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+        if selected {
+            ui.painter().hline(rect.x_range().shrink(10.0), rect.bottom() - 1.0, Stroke::new(2.0, p.signal));
+        }
+        if response.clicked() {
+            app.open(module);
+        }
+    }
+    true
 }
 
 pub fn status_bar(app: &mut App, ui: &mut Ui, p: &Palette) {

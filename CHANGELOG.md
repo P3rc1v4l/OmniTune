@@ -2,6 +2,18 @@
 
 Alle relevanten Änderungen an OmniTune (bis v1.7.0 „Update Center“, bis v1.2.0 „ALERION Update“). Format nach *Keep a Changelog*, Versionierung nach SemVer.
 
+## [3.2.0] - 2026-12-24
+### Added
+- **Installationsordner wählbar**: Beim ersten Installieren fragt ein Fenster, wohin OmniTune soll
+  (vorgeschlagen `D:\Installationen\OmniTune`, wenn es `D:\Installationen` gibt). Programm,
+  Einstellungen, Verlauf und Sicherungen liegen dann zusammen dort; eine vorhandene Installation wird
+  umgezogen. Liegt der Ordner unterhalb eines Ordners, den normale Programme umbenennen könnten, darf
+  das danach nur noch ein Administrator.
+
+### Changed
+- **Ruhigere Oberfläche** nach dem Vorbild von Arke: fünf Bereiche statt neun Seiten (mit Reitern),
+  einzeilige Listen mit Spaltentiteln, neutrale Grautöne, flache Flächen, nur ein hervorgehobener Knopf.
+
 ## [3.1.0] - 2026-12-24
 ### Added
 - Empfehlungen auf der Startseite lassen sich ausblenden, bis etwas Neues dazukommt. Kritische

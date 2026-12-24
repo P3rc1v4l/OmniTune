@@ -45,6 +45,10 @@ Kennungen an. Details: [SECURITY.md](SECURITY.md).
 
 ## Wo liegt was?
 
+Bei der Installation wählst du den Ordner. Wählst du einen eigenen (etwa `D:\Installationen\OmniTune`),
+liegen `app` (Programm), `data` (Wartung, Verlauf, Sicherungen) und `user` (Darstellung) zusammen darin.
+Sonst gilt:
+
 | Pfad | Inhalt |
 |---|---|
 | `C:\Program Files\OmniTune` | Programm |
