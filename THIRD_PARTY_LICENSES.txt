@@ -15,7 +15,7 @@ OmniTune uses the following open source components.
 - bit-set 0.10.0: Apache-2.0 OR MIT (Alexis Beingessner <a.beingessner@gmail.com>)
 - bit-vec 0.9.1: Apache-2.0 OR MIT (Alexis Beingessner <a.beingessner@gmail.com>)
 - bitflags 2.13.2: MIT OR Apache-2.0 (The Rust Project Developers)
-- block-buffer 0.10.4: MIT OR Apache-2.0 (RustCrypto Developers)
+- block-buffer 0.12.3: MIT OR Apache-2.0 (RustCrypto Developers)
 - bumpalo 3.20.4: MIT OR Apache-2.0 (Nick Fitzgerald <fitzgen@gmail.com>)
 - bytemuck 1.25.2: Zlib OR Apache-2.0 OR MIT (Lokathor <zefria@gmail.com>)
 - bytemuck_derive 1.12.1: Zlib OR Apache-2.0 OR MIT (Lokathor <zefria@gmail.com>)
@@ -24,16 +24,17 @@ OmniTune uses the following open source components.
 - cfg-if 1.0.5: MIT OR Apache-2.0 (Alex Crichton <alex@alexcrichton.com>)
 - codespan-reporting 0.13.1: Apache-2.0 (Brendan Zabarauskas <bjzaba@yahoo.com.au>)
 - color 0.3.3: Apache-2.0 OR MIT
+- const-oid 0.10.3: Apache-2.0 OR MIT (RustCrypto Developers)
 - constant_time_eq 0.6.2: CC0-1.0 OR MIT-0 OR Apache-2.0 (Cesar Eduardo Barros <cesarb@cesarb.eti.br>)
 - cookie 0.18.4: MIT OR Apache-2.0 (Sergio Benitez <sb@sergio.bz>, Alex Crichton <alex@alexcrichton.com>)
 - cookie_store 0.22.1: MIT OR Apache-2.0 (Patrick Fernie <patrick.fernie@gmail.com>)
-- cpufeatures 0.2.17: MIT OR Apache-2.0 (RustCrypto Developers)
+- cpufeatures 0.3.2: MIT OR Apache-2.0 (RustCrypto Developers)
 - crc32fast 1.5.6: MIT OR Apache-2.0 (Sam Rijs <srijs@airpost.net>, Alex Crichton <alex@alexcrichton.com>)
-- crypto-common 0.1.7: MIT OR Apache-2.0 (RustCrypto Developers)
+- crypto-common 0.2.2: MIT OR Apache-2.0 (RustCrypto Developers)
 - cursor-icon 1.2.0: MIT OR Apache-2.0 OR Zlib (Kirill Chibisov <contact@kchibisov.com>)
 - der 0.8.3: Apache-2.0 OR MIT (RustCrypto Developers)
 - deranged 0.5.9: MIT OR Apache-2.0 (Jacob Pratt <jacob@jhpratt.dev>)
-- digest 0.10.7: MIT OR Apache-2.0 (RustCrypto Developers)
+- digest 0.11.3: MIT OR Apache-2.0 (RustCrypto Developers)
 - displaydoc 0.2.7: MIT OR Apache-2.0 (Jane Lusby <jlusby@yaah.dev>)
 - document-features 0.2.12: MIT OR Apache-2.0 (Slint Developers <info@slint.dev>)
 - dpi 0.1.2: Apache-2.0 AND MIT
@@ -57,7 +58,6 @@ OmniTune uses the following open source components.
 - foldhash 0.2.0: Zlib (Orson Peters <orsonpeters@gmail.com>)
 - font-types 0.12.7: MIT OR Apache-2.0
 - form_urlencoded 1.2.3: MIT OR Apache-2.0 (The rust-url developers)
-- generic-array 0.14.7: MIT (Bartłomiej Kamiński <fizyk20@gmail.com>, Aaron Trent <novacrazy@gmail.com>)
 - getrandom 0.4.4: MIT OR Apache-2.0 (The Rand Project Developers)
 - glifo 0.5.0: Apache-2.0 OR MIT
 - glow 0.17.0: MIT OR Apache-2.0 OR Zlib (Joshua Groves <josh@joshgroves.com>, Dzmitry Malyshau <kvarkus@gmail.com>)
@@ -73,6 +73,7 @@ OmniTune uses the following open source components.
 - hashbrown 0.17.2: MIT OR Apache-2.0
 - http 1.6.0: MIT OR Apache-2.0 (Alex Crichton <alex@alexcrichton.com>, Carl Lerche <me@carllerche.com>, Sean McArthur <sean@seanmonstar.com>)
 - httparse 1.10.1: MIT OR Apache-2.0 (Sean McArthur <sean@seanmonstar.com>)
+- hybrid-array 0.4.16: MIT OR Apache-2.0 (RustCrypto Developers)
 - icu_collections 2.4.0: Unicode-3.0 (The ICU4X Project Developers)
 - icu_locale_core 2.4.0: Unicode-3.0 (The ICU4X Project Developers)
 - icu_normalizer 2.4.0: Unicode-3.0 (The ICU4X Project Developers)
@@ -143,7 +144,7 @@ OmniTune uses the following open source components.
 - serde_core 1.0.230: MIT OR Apache-2.0 (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>)
 - serde_derive 1.0.230: MIT OR Apache-2.0 (Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>)
 - serde_json 1.0.157: MIT OR Apache-2.0
-- sha2 0.10.9: MIT OR Apache-2.0 (RustCrypto Developers)
+- sha2 0.11.3: MIT OR Apache-2.0 (RustCrypto Developers)
 - simd-adler32 0.3.10: MIT (Marvin Countryman <me@maar.vin>)
 - skrifa 0.49.0: MIT OR Apache-2.0
 - smallvec 1.16.7: MIT OR Apache-2.0 (The Servo Project Developers)
@@ -181,7 +182,7 @@ OmniTune uses the following open source components.
 - uuid 1.30.0: Apache-2.0 OR MIT
 - vello_common 0.4.0: Apache-2.0 OR MIT
 - vello_cpu 0.4.0: Apache-2.0 OR MIT
-- walkdir 2.5.1: Unlicense/MIT (Andrew Gallant <jamslam@gmail.com>)
+- walkdir 3.1.1: Unlicense OR MIT (Andrew Gallant <jamslam@gmail.com>)
 - web-time 1.1.0: MIT OR Apache-2.0
 - webpki-root-certs 1.0.12: CDLA-Permissive-2.0
 - wgpu 30.0.2: MIT OR Apache-2.0 (gfx-rs developers)
@@ -715,7 +716,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ==============================================================================
-Applies to: aho-corasick 1.1.5, byteorder-lite 0.1.0, memchr 2.8.4, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.1, winapi-util 0.1.11
+Applies to: aho-corasick 1.1.5, byteorder-lite 0.1.0, memchr 2.8.4, same-file 1.0.6, termcolor 1.4.1, walkdir 3.1.1, winapi-util 0.1.11
 ==============================================================================
 
 This is free and unencumbered software released into the public domain.
@@ -744,7 +745,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 
 ==============================================================================
-Applies to: aho-corasick 1.1.5, byteorder-lite 0.1.0, memchr 2.8.4, termcolor 1.4.1, walkdir 2.5.1
+Applies to: aho-corasick 1.1.5, byteorder-lite 0.1.0, memchr 2.8.4, termcolor 1.4.1, walkdir 3.1.1
 ==============================================================================
 
 The MIT License (MIT)
@@ -770,7 +771,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-Applies to: aho-corasick 1.1.5, memchr 2.8.4, same-file 1.0.6, termcolor 1.4.1, walkdir 2.5.1, winapi-util 0.1.11
+Applies to: aho-corasick 1.1.5, memchr 2.8.4, same-file 1.0.6, termcolor 1.4.1, walkdir 3.1.1, winapi-util 0.1.11
 ==============================================================================
 
 This project is dual-licensed under the Unlicense and MIT licenses.
@@ -1148,7 +1149,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Applies to: base64ct 1.8.3, block-buffer 0.10.4, cpufeatures 0.2.17, crypto-common 0.1.7, der 0.8.3, digest 0.10.7, pem-rfc7468 1.0.0, sha2 0.10.9
+Applies to: base64ct 1.8.3, block-buffer 0.12.3, const-oid 0.10.3, cpufeatures 0.3.2, crypto-common 0.2.2, der 0.8.3, digest 0.11.3, hybrid-array 0.4.16, pem-rfc7468 1.0.0, sha2 0.11.3
 ==============================================================================
 
 Apache License
@@ -1650,10 +1651,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Applies to: block-buffer 0.10.4
+Applies to: block-buffer 0.12.3
 ==============================================================================
 
-Copyright (c) 2018-2019 The RustCrypto Project Developers
+Copyright (c) 2018-2025 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -2277,6 +2278,36 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
+Applies to: const-oid 0.10.3, cpufeatures 0.3.2, der 0.8.3
+==============================================================================
+
+Copyright (c) 2020-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==============================================================================
 Applies to: constant_time_eq 0.6.2
 ==============================================================================
 
@@ -2892,36 +2923,6 @@ Apache License
    limitations under the License.
 
 ==============================================================================
-Applies to: cpufeatures 0.2.17
-==============================================================================
-
-Copyright (c) 2020-2025 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-==============================================================================
 Applies to: crc32fast 1.5.6
 ==============================================================================
 
@@ -2948,10 +2949,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-Applies to: crypto-common 0.1.7
+Applies to: crypto-common 0.2.2
 ==============================================================================
 
-Copyright (c) 2021 RustCrypto Developers
+Copyright (c) 2021-2026 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -3224,36 +3225,6 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-Applies to: der 0.8.3
-==============================================================================
-
-Copyright (c) 2020-2026 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-==============================================================================
 Applies to: deranged 0.5.9
 ==============================================================================
 
@@ -3484,9 +3455,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-Applies to: digest 0.10.7
+Applies to: digest 0.11.3
 ==============================================================================
 
+Copyright (c) 2017-2025 RustCrypto Developers
 Copyright (c) 2017 Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
@@ -4260,32 +4232,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-Applies to: generic-array 0.14.7
-==============================================================================
-
-The MIT License (MIT)
-
-Copyright (c) 2015 Bartłomiej Kamiński
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 ==============================================================================
 Applies to: getrandom 0.4.4
@@ -5381,6 +5327,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+==============================================================================
+Applies to: hybrid-array 0.4.16
+==============================================================================
+
+Copyright (c) 2022-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 Applies to: icu_collections 2.4.0, icu_locale_core 2.4.0, icu_normalizer 2.4.0, icu_normalizer_data 2.4.0, icu_properties 2.4.0, icu_properties_data 2.4.0, icu_provider 2.4.0, litemap 0.8.3, potential_utf 0.1.6, tinystr 0.8.5, writeable 0.6.4, yoke 0.8.4, yoke-derive 0.8.4, zerofrom 0.1.8, zerofrom-derive 0.1.8, zerotrie 0.2.5, zerovec 0.11.9, zerovec-derive 0.11.7
@@ -7521,12 +7497,13 @@ library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 
 ==============================================================================
-Applies to: sha2 0.10.9
+Applies to: sha2 0.11.3
 ==============================================================================
 
-Copyright (c) 2006-2009 Graydon Hoare
-Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2006-2009 Graydon Hoare
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

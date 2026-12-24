@@ -75,7 +75,14 @@ pub fn pnputil_outcome(codes: &[Option<i32>]) -> PnpOutcome {
 pub fn sha256_file(path: &Path) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash)?;
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        let n = io::Read::read(&mut file, &mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&chunk[..n]);
+    }
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
