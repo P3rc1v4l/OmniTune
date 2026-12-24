@@ -241,6 +241,7 @@ fn start_installer(root: &Path) -> std::io::Result<()> {
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(root.join("Install.ps1"))
         .args(["-Quiet", "-NoLaunch"])
+        .args(std::env::args().any(|a| a == "--scheduled").then_some("-Unattended"))
         .env("PSModulePath", modules)
         .current_dir(paths::system32())
         .stdin(Stdio::null())

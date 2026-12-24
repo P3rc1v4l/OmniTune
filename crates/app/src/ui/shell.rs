@@ -17,7 +17,7 @@ pub fn module_label(app: &App, module: Module) -> &'static str {
         Module::Overview => "Start",
         Module::Updates => "Updates",
         Module::Cleanup => tr!(app, "Bereinigung", "Cleanup"),
-        Module::Optimize => tr!(app, "Windows optimieren", "Tune Windows"),
+        Module::Optimize => tr!(app, "Windows-Einstellungen", "Windows settings"),
         Module::Startup => tr!(app, "Autostart", "Startup"),
         Module::Programs => tr!(app, "Programme", "Programs"),
         Module::Security => tr!(app, "Sicherheit", "Security"),
@@ -176,16 +176,6 @@ fn area_label(app: &App, area: &[Module]) -> &'static str {
     }
 }
 
-/// The name of a page among its neighbours.
-pub fn tab_label(app: &App, module: Module) -> &'static str {
-    match module {
-        Module::Cleanup => tr!(app, "Dateien", "Files"),
-        Module::Optimize => "Windows",
-        Module::System => tr!(app, "Hardware", "Hardware"),
-        m => module_label(app, m),
-    }
-}
-
 fn busy(app: &App, module: Module) -> bool {
     app.modules.get(&module).is_some_and(|s| s.scanning) || app.running.as_ref().is_some_and(|r| r.module == module)
 }
@@ -238,14 +228,14 @@ pub fn tabs(app: &mut App, ui: &mut Ui, p: &Palette) -> bool {
     let Some(area) = area_of(app.page).filter(|a| a.len() > 1) else { return false };
     for &module in area {
         let selected = app.page == module;
-        let mut text = tab_label(app, module).to_string();
+        let mut text = module_label(app, module).to_string();
         if let Some(n) = badge(app, module) {
             text = format!("{text}  {n}");
         }
         let color = if selected { p.ink } else { p.quiet };
         let galley = ui.painter().layout_no_wrap(text.clone(), semi(14.0), color);
         let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 30.0), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, tab_label(app, module)));
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, module_label(app, module)));
         if response.hovered() || response.has_focus() {
             ui.painter().rect_filled(rect, CornerRadius::same(5), p.surface2);
         }

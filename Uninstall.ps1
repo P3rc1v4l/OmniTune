@@ -76,7 +76,8 @@ $targets = @($target, (Join-Path $programFiles 'OmniTune-Update'), "$target.bak"
 $list = ($targets | ForEach-Object { "'$($_ -replace "'", "''")'" }) -join ','
 # The chosen folder itself goes only when nothing is left in it.
 $last = if ($root) { "; `$r = '$($root -replace "'", "''")'; if ((Test-Path -LiteralPath `$r) -and -not (Get-ChildItem -LiteralPath `$r -Force)) { Remove-Item -LiteralPath `$r -Force }" } else { '' }
-if (-not $KeepData) { Remove-Item -Path $rootKey -Recurse -Force -ErrorAction SilentlyContinue }
+# ProtectedFolders stays: it says what the folders above allowed before.
+if (-not $KeepData) { Remove-ItemProperty -Path $rootKey -Name Root, Asked -ErrorAction SilentlyContinue }
 $cmd = "Start-Sleep -Seconds 2; foreach (`$t in @($list)) { for (`$i = 0; `$i -lt 5 -and (Test-Path -LiteralPath `$t); `$i++) { Remove-Item -LiteralPath `$t -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1 } }$last"
 Start-Process -FilePath $ps -WindowStyle Hidden -WorkingDirectory $system32 -ArgumentList "-NoProfile -Command $cmd"
 Write-Host 'OmniTune removed (the program folder is deleted in a few seconds).' -ForegroundColor Green

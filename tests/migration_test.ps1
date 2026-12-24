@@ -80,11 +80,43 @@ if ($w.HasExited) {
     Stop-Process -Id $w.Id -Force
 }
 
+# ---- the question itself, loaded out of the installer (CI never gets to see it otherwise)
+$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'Install.ps1'), [ref]$null, [ref]$null)
+foreach ($fn in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and @('Get-RootProblem', 'Resolve-Root', 'Show-FolderDialog') -contains $n.Name }, $true)) {
+    Invoke-Expression $fn.Extent.Text
+}
+$defaultTarget = "$pf\OmniTune"
+New-Item -ItemType Directory -Path (Join-Path $root 'dist-dialog') -Force | Out-Null
+$shot = Join-Path $root 'dist-dialog\folder-dialog.png'
+$got = Show-FolderDialog 'C:\OmniDialog\x' 60000 {
+    param($d)
+    $bitmap = New-Object Drawing.Bitmap($d.Form.Width, $d.Form.Height)
+    $d.Form.DrawToBitmap($bitmap, (New-Object Drawing.Rectangle(0, 0, $d.Form.Width, $d.Form.Height)))
+    $bitmap.Save($shot)
+    $d.Ok.PerformClick()
+}
+Check ($got -eq 'C:\OmniDialog\x\OmniTune') "dialog: install returns the folder ($got)"
+$got = Show-FolderDialog 'C:\OmniDialog' 60000 { param($d) $d.Keep.PerformClick() }
+Check ($got -eq $defaultTarget) "dialog: default returns Program Files ($got)"
+$got = Show-FolderDialog 'C:\OmniDialog' 1500
+Check ($null -eq $got) 'dialog: nobody there returns nothing'
+
 # ---- move into a chosen folder below one that normal users may rename (like D:\Installationen)
 $base = 'C:\OmniTest'
 New-Item -ItemType Directory -Path "$base\Installationen" -Force | Out-Null
+# The shape of D:\Installationen: owned by a normal account, separate entries for the folder itself
+# and for what lies below it.
+$chars = [char[]](65..90) + [char[]](97..122)
+$secret = ConvertTo-SecureString ((-join (Get-Random -InputObject $chars -Count 16)) + '7!') -AsPlainText -Force
+New-LocalUser -Name 'omniowner' -Password $secret | Out-Null
+& icacls.exe "$base\Installationen" /inheritance:r /grant '*S-1-5-32-544:(F)' '*S-1-5-32-544:(OI)(CI)(IO)(F)' '*S-1-5-18:(F)' '*S-1-5-18:(OI)(CI)(IO)(F)' '*S-1-5-11:(M)' '*S-1-5-11:(OI)(CI)(IO)(M)' '*S-1-5-32-545:(RX)' '*S-1-5-32-545:(OI)(CI)(IO)(RX)' /q | Out-Null
+New-Item -ItemType Directory -Path "$base\Installationen\Game\save" -Force | Out-Null
+Set-Content "$base\Installationen\Game\save\file.txt" 'keep'
 Set-Content "$base\Installationen\sibling.txt" 'keep'
-& icacls.exe "$base\Installationen" /grant '*S-1-5-11:(OI)(CI)M' /q | Out-Null
+& icacls.exe "$base\Installationen" /setowner omniowner /q | Out-Null
+function Rights { param([string]$Path) ((Get-Acl -LiteralPath $Path).Access | ForEach-Object { "$($_.IdentityReference) $([int]$_.FileSystemRights) $($_.InheritanceFlags) $($_.PropagationFlags) $($_.AccessControlType)" } | Sort-Object) -join '; ' }
+$neighbours = @('Game', 'Game\save', 'Game\save\file.txt', 'sibling.txt') | ForEach-Object { "$base\Installationen\$_" }
+$rightsBefore = @($neighbours | ForEach-Object { Rights $_ })
 $before = (Get-ChildItem "$env:ProgramData\OmniTune\history\*.json").Count
 $p = Start-Process -FilePath $ps -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$old\pkg2\Install.ps1`" -NoLaunch -Quiet -Target `"$base\Installationen`""
 $r = "$base\Installationen\OmniTune"
@@ -99,13 +131,20 @@ $c = Start-Process -FilePath "$r\app\OmniTune.exe" -ArgumentList '--check-instal
 Check ($c.ExitCode -eq 0) 'the moved copy may elevate'
 $w = @((Get-Acl "$base\Installationen").Access | Where-Object { $_.IdentityReference -like '*Authenticated Users' -and $_.PropagationFlags -ne 'InheritOnly' -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::Delete) })
 Check (-not $w.Count) 'the folder above can no longer be renamed by users'
+Check ((Get-Acl "$base\Installationen").Owner -notlike '*omniowner') 'the folder above has a protected owner'
+$rightsAfter = @($neighbours | ForEach-Object { Rights $_ })
+Check (($rightsBefore -join '|') -eq ($rightsAfter -join '|')) 'neighbour rights unchanged'
+Write-Host "before: $($rightsBefore -join ' | ')"
+Write-Host "after:  $($rightsAfter -join ' | ')"
+Check ([bool](Get-Content "$pf\OmniTune-install.log" | Select-String 'rights before')) 'old rights logged'
+Check ([bool](Get-ItemProperty 'HKLM:\SOFTWARE\OmniTune\ProtectedFolders' -Name "$base\Installationen" -ErrorAction SilentlyContinue)) 'old rights kept in the registry'
 $p = Start-Process -FilePath $ps -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$old\pkg2\Install.ps1`" -NoLaunch -Quiet"
 Check ($p.ExitCode -eq 0 -and (Test-Path "$r\data\machine.json") -and -not (Test-Path "$pf\OmniTune\OmniTune.exe")) 'update stays in the chosen folder'
 & $ps -NoProfile -ExecutionPolicy Bypass -File "$r\app\Uninstall.ps1"
 Start-Sleep -Seconds 12
 Check (-not (Test-Path $r)) 'chosen folder removed'
 Check (Test-Path "$base\Installationen\sibling.txt") 'neighbours untouched'
-Check (-not (Test-Path 'HKLM:\SOFTWARE\OmniTune')) 'location record removed'
+Check (-not (Get-ItemProperty 'HKLM:\SOFTWARE\OmniTune' -Name Root -ErrorAction SilentlyContinue)) 'location record removed'
 $p = Start-Process -FilePath $ps -Wait -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$old\pkg2\Install.ps1`" -NoLaunch -Quiet"
 Check ($p.ExitCode -eq 0 -and (Test-Path "$pf\OmniTune\OmniTune.exe")) 'default place again'
 

@@ -103,9 +103,12 @@ pub fn machine_data() -> PathBuf {
 /// Per user data (appearance, caches).
 pub fn user_data() -> PathBuf {
     match (root(), crate::optimize::native::own_sid()) {
-        (Some(root), Some(sid)) => root.join("user").join(sid),
-        _ => default_user_data(),
+        (Some(root), Some(sid)) => Some(root.join("user").join(sid)),
+        _ => None,
     }
+    // The installer makes the folder for the account that installs; others keep the usual place.
+    .filter(|own| own.is_dir())
+    .unwrap_or_else(default_user_data)
 }
 
 /// The winget execution alias: what a normal user can start (not the package folder itself).

@@ -267,7 +267,9 @@ pub fn relocate(from: &std::path::Path, to: &std::path::Path) -> std::io::Result
         return Ok(());
     }
     copy_tree(from, to, true)?;
-    std::fs::remove_dir_all(from)
+    // Everything is safe in the new place: a locked leftover is no reason to go back.
+    let _ = std::fs::remove_dir_all(from);
+    Ok(())
 }
 
 fn copy_tree(from: &std::path::Path, to: &std::path::Path, top: bool) -> std::io::Result<()> {

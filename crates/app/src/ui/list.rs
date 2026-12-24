@@ -408,7 +408,10 @@ pub fn page(app: &mut App, ui: &mut Ui, p: &Palette, module: Module) {
     let font = egui::FontId::proportional(12.0);
     ui.painter().text(egui::pos2(left, head.center().y), egui::Align2::LEFT_CENTER, name, font.clone(), p.quiet);
     let second = left + name_width(head.width()) + 8.0;
-    ui.painter().text(egui::pos2(second, head.center().y), egui::Align2::LEFT_CENTER, description, font, p.quiet);
+    // Narrow rows leave the description out, so its title goes too.
+    if head.right() - second > 200.0 {
+        ui.painter().text(egui::pos2(second, head.center().y), egui::Align2::LEFT_CENTER, description, font, p.quiet);
+    }
     ui.painter().hline(head.x_range(), head.bottom(), egui::Stroke::new(1.0, p.line));
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, rows.len(), |ui, range| {
         for r in &rows[range] {

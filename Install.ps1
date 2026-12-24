@@ -10,7 +10,7 @@
     no console output.
 #>
 [CmdletBinding()]
-param([switch]$NoLaunch, [switch]$Quiet, [string]$Target)
+param([switch]$NoLaunch, [switch]$Quiet, [string]$Target, [switch]$Unattended)
 
 # First of all: an elevated PowerShell must not load modules from folders a normal user can write
 # to (Documents comes first by default). No cmdlet may run before this line.
@@ -25,6 +25,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     $argList = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     if ($NoLaunch) { $argList += ' -NoLaunch' }
     if ($Quiet) { $argList += ' -Quiet' }
+    if ($Unattended) { $argList += ' -Unattended' }
     if ($Target) { $argList += " -Target `"$($Target.TrimEnd('\'))`"" }
     Start-Process -FilePath $ps -Verb RunAs -ArgumentList $argList
     exit 0
@@ -102,7 +103,15 @@ function Protect-Parent {
             })
         $ownerOpen = -not ($trusted -contains $owner -or $owner -like 'S-1-5-80-956008885-*')
         if (-not $open.Count -and -not $ownerOpen) { continue }
-        Write-InstallLog "Protecting $($d.FullName) (owner $owner, before: $($d.GetAccessControl('Access').Sddl))"
+        # Kept so the change can be undone by hand.
+        $before = $d.GetAccessControl('Access, Owner').GetSecurityDescriptorSddlForm('Access, Owner')
+        Write-InstallLog "Protecting $($d.FullName), rights before: $before"
+        $kept = "$rootKey\ProtectedFolders"
+        if (-not (Test-Path $kept)) { New-Item -Path $kept -Force | Out-Null }
+        if ($null -eq (Get-ItemProperty -Path $kept -Name $d.FullName -ErrorAction SilentlyContinue)) {
+            New-ItemProperty -Path $kept -Name $d.FullName -Value $before -PropertyType String | Out-Null
+        }
+        Write-Host "Protecting $($d.FullName) - please wait ..."
         $acl.SetAccessRuleProtection($true, $true)
         $d.SetAccessControl($acl)
         $acl = $d.GetAccessControl('Access, Owner')
@@ -121,43 +130,52 @@ function Protect-Parent {
     }
 }
 function Show-FolderDialog {
-    param([string]$Default)
+    # $Probe is for the test: it gets the form's controls once the window is up.
+    param([string]$Default, [int]$TimeoutMs = 600000, [scriptblock]$Probe)
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     [Windows.Forms.Application]::EnableVisualStyles()
+    $de = [Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'de'
+    $a = [string][char]0x00e4; $o = [string][char]0x00f6; $u = [string][char]0x00fc; $sz = [string][char]0x00df
     $f = New-Object Windows.Forms.Form
-    $f.Text = "OmniTune $version installieren"
-    $f.ClientSize = '520,190'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.Text = if ($de) { "OmniTune $version installieren" } else { "Install OmniTune $version" }
+    $f.ClientSize = '560,222'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
     $f.StartPosition = 'CenterScreen'; $f.TopMost = $true; $f.Font = New-Object Drawing.Font('Segoe UI', 9)
     $label = New-Object Windows.Forms.Label
-    $label.Text = "Wohin soll OmniTune? Programm und Daten liegen dort zusammen in einem Ordner.`nLiegt er au$([char]0x00df)erhalb von `"Programme`", d$([char]0x00fc)rfen den Ordner dar$([char]0x00fc)ber danach nur noch`nAdministratoren umbenennen oder l$([char]0x00f6)schen (sein Inhalt bleibt wie er ist)."
-    $label.SetBounds(16, 14, 488, 60)
+    $label.Text = if ($de) {
+        "Wohin soll OmniTune? Programm und Daten liegen dort zusammen in einem Ordner.`n`nLiegt er au${sz}erhalb von `"Programme`", d${u}rfen den Ordner dar${u}ber danach nur noch Administratoren umbenennen oder l${o}schen. Sein Inhalt beh${a}lt seine Rechte. Bei gro${sz}en Ordnern kann das einige Minuten dauern."
+    } else {
+        "Where should OmniTune go? Program and data stay together in one folder.`n`nOutside `"Program Files`", only administrators can rename or delete the folder above it afterwards. What is inside keeps its rights. For large folders this can take some minutes."
+    }
+    $label.SetBounds(16, 14, 528, 88)
     $box = New-Object Windows.Forms.TextBox
-    $box.Text = $Default; $box.SetBounds(16, 86, 390, 24)
+    $box.Text = $Default; $box.SetBounds(16, 114, 420, 24)
     $browse = New-Object Windows.Forms.Button
-    $browse.Text = 'Ordner...'; $browse.SetBounds(414, 85, 90, 27)
+    $browse.Text = if ($de) { 'Ordner...' } else { 'Browse...' }; $browse.SetBounds(444, 113, 100, 27)
     $browse.Add_Click({
             $pick = New-Object Windows.Forms.FolderBrowserDialog
             if ($pick.ShowDialog($f) -eq 'OK') { $box.Text = Resolve-Root $pick.SelectedPath }
         })
     $problem = New-Object Windows.Forms.Label
-    $problem.ForeColor = 'Firebrick'; $problem.SetBounds(16, 116, 488, 20)
+    $problem.ForeColor = 'Firebrick'; $problem.SetBounds(16, 146, 528, 20)
     $ok = New-Object Windows.Forms.Button
-    $ok.Text = 'Installieren'; $ok.SetBounds(284, 146, 100, 30)
+    $ok.Text = if ($de) { 'Installieren' } else { 'Install' }; $ok.SetBounds(248, 176, 116, 30)
     $ok.Add_Click({
             $path = try { Resolve-Root $box.Text } catch { '' }
             $why = if ($path -eq $defaultTarget) { $null } else { Get-RootProblem $path }
             if ($why) { $problem.Text = $why } else { $f.Tag = $path; $f.DialogResult = 'OK' }
         })
     $keep = New-Object Windows.Forms.Button
-    $keep.Text = 'Standard (Programme)'; $keep.SetBounds(392, 146, 112, 30); $keep.DialogResult = 'Cancel'
+    $keep.Text = if ($de) { 'Standard (Programme)' } else { 'Default (Program Files)' }
+    $keep.SetBounds(372, 176, 172, 30); $keep.DialogResult = 'Cancel'
     $keep.Add_Click({ $f.Tag = $defaultTarget })
     $f.Controls.AddRange(@($label, $box, $browse, $problem, $ok, $keep))
     $f.AcceptButton = $ok
     # Nobody there: carry on with the usual place and ask again next time.
     $timer = New-Object Windows.Forms.Timer
-    $timer.Interval = 10 * 60 * 1000
+    $timer.Interval = $TimeoutMs
     $timer.Add_Tick({ $f.Close() })
     $timer.Start()
+    if ($Probe) { $f.Add_Shown({ & $Probe @{ Form = $f; Box = $box; Ok = $ok; Keep = $keep; Problem = $problem } }) }
     [void]$f.ShowDialog()
     $timer.Dispose()
     return $f.Tag
@@ -166,7 +184,7 @@ $root = $oldRoot
 $remember = $false
 if (-not $root) {
     $choice = $null
-    $unattended = [bool](Get-CimInstance Win32_Process -Filter "Name = 'OmniTune.exe'" | Where-Object { $_.CommandLine -like '*--scheduled*' })
+    $unattended = $Unattended -or [bool](Get-CimInstance Win32_Process -Filter "Name = 'OmniTune.exe'" | Where-Object { $_.CommandLine -like '*--scheduled*' })
     if ($Target) {
         $choice = Resolve-Root $Target
         if ($choice -ne $defaultTarget) {
@@ -185,7 +203,6 @@ if (-not $root) {
 if ($root) {
     $target = Join-Path $root 'app'
     $dataDir = Join-Path $root 'data'
-    $installLog = Join-Path $root 'install.log'
 } else {
     $target = $defaultTarget
     $dataDir = Join-Path $programData 'OmniTune'
@@ -208,6 +225,8 @@ if ($root -and -not $oldRoot) {
     New-Item -ItemType Directory -Path $mine -Force | Out-Null
     & $icacls $mine /grant "*${sid}:(OI)(CI)M" /q | Out-Null
 }
+# From here on the log lives next to the program.
+if ($root -and (Test-Path -LiteralPath $root)) { $installLog = Join-Path $root 'install.log' }
 
 # ------------------------------------------------------------------ wait for running operations (old and new)
 $deadline = (Get-Date).AddMinutes($(if ($Quiet) { 60 } else { 1 }))
@@ -287,7 +306,7 @@ $m = Start-Process -FilePath $exe -ArgumentList '--migrate' -WindowStyle Hidden 
 if ($m.ExitCode -ne 0) {
     Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $backup) { Rename-Item -LiteralPath $backup -NewName (Split-Path $target -Leaf) }
-    if ($remember) { Remove-Item -Path $rootKey -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($remember) { Remove-ItemProperty -Path $rootKey -Name Root, Asked -ErrorAction SilentlyContinue }
     Stop-Install 'Settings could not be prepared - the previous version was kept.'
 }
 Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue

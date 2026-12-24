@@ -549,22 +549,19 @@ fn restart_card(app: &mut App, ui: &mut Ui, p: &Palette) {
     ui.add_space(10.0);
 }
 
-/// Shown once after an update, as the tooltip of one line.
-const NEWS: [(&str, &str); 3] = [
-    ("Ruhigere Oberfläche: fünf Bereiche, Reiter und schlanke Listen.", "Calmer window: five areas, tabs and slim lists."),
-    ("Beim Installieren wählst du den Ordner für Programm und Daten.", "At installation you choose the folder for program and data."),
-    ("Unter „Aufräumen“ liegen jetzt auch Programme und Autostart, unter „Optimieren“ die Sicherheit.", "Programs and startup now live under \"Clean up\", security under \"Optimise\"."),
-];
-
+/// Shown once after an update.
 fn news_card(app: &mut App, ui: &mut Ui, p: &Palette) {
     if app.user.seen_version == product::VERSION {
         return;
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(icon::INFO).color(p.signal));
-        let lines: Vec<&str> = NEWS.iter().map(|(de, en)| if app.lang == omni_core::Lang::De { *de } else { *en }).collect();
-        let label = format!("{} {}", tr!(app, "Neu in Version", "New in version"), product::VERSION);
-        ui.label(RichText::new(label).color(p.ink2)).on_hover_text(lines.join("\n"));
+        let text = tr!(
+            app,
+            "Neu: Programme und Autostart liegen unter „Aufräumen“, die Sicherheit unter „Optimieren“.",
+            "New: programs and startup are under \"Clean up\", security under \"Optimise\"."
+        );
+        ui.label(RichText::new(text).color(p.ink2));
         if ui.button(tr!(app, "Verstanden", "Got it")).clicked() {
             app.user.seen_version = product::VERSION.into();
             app.save_user();
