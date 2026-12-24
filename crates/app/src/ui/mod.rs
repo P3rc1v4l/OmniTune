@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use eframe::egui::{self, Key, Modifiers};
 use omni_core::job::Job;
-use omni_core::settings::{MachineSettings, UserSettings};
+use omni_core::settings::{Backup, MachineSettings, UserSettings};
 use omni_core::{Action, Event, Item, Lang, Level, Module, Report, ScanResult, Severity, Status, t};
 use omni_sys::dispatch::JobOutput;
 use omni_sys::{history, store, system};
@@ -127,6 +127,17 @@ fn uninstalled(ids: Vec<String>, report: &Report) -> Vec<String> {
         .collect()
 }
 
+fn restart_file() -> std::path::PathBuf {
+    omni_sys::paths::user_data().join("restart.json")
+}
+
+/// Stored as (planned at, due at).
+fn planned_restart() -> Option<u64> {
+    let (set, at) = store::read_json::<Option<(u64, u64)>>(&restart_file())?;
+    let now = cache::now();
+    (at > now && set >= omni_sys::restart::booted_at(now)).then_some(at)
+}
+
 pub struct Running {
     pub seq: u64,
     pub title: String,
@@ -187,6 +198,13 @@ pub struct App {
     pub history_index: usize,
     /// Results of the current or last batch of jobs; shown on the start page until dismissed.
     pub batch: Vec<Done>,
+    /// The notification at sign-in is switched on.
+    pub notify_on: bool,
+    /// Unix seconds of a planned restart.
+    pub restart_at: Option<u64>,
+    pub restart_time: String,
+    pub backup_path: String,
+    pub backup_message: Option<(Severity, String)>,
     pub dry_run: bool,
     pub sampler: system::Sampler,
     pub metrics: Vec<system::Metrics>,
@@ -222,7 +240,7 @@ impl App {
             })
             .collect();
         Self {
-            runner: Runner::new(ctx.clone()),
+            runner: Runner::new(ctx.clone(), persist),
             lang,
             page: user.start_page,
             wizard: (!user.onboarded).then(onboarding::Wizard::default),
@@ -243,6 +261,11 @@ impl App {
             history: if persist { history::list(200) } else { Vec::new() },
             history_index: 0,
             batch: Vec::new(),
+            notify_on: persist && omni_sys::notify::enabled(),
+            restart_at: if persist { planned_restart() } else { None },
+            restart_time: "22:00".into(),
+            backup_path: std::env::var("USERPROFILE").map(|h| format!(r"{h}\Documents\OmniTune-Einstellungen.json")).unwrap_or_default(),
+            backup_message: None,
             dry_run: false,
             sampler: system::Sampler::default(),
             metrics: Vec::new(),
@@ -271,6 +294,67 @@ impl App {
     /// Rows from the cache cannot be acted on.
     pub fn is_stale(&self, module: Module) -> bool {
         self.modules.get(&module).is_some_and(|s| s.stale.is_some())
+    }
+
+    pub fn set_notify(&mut self, on: bool) {
+        let done = if self.persist { omni_sys::notify::set_enabled(on) } else { Ok(()) };
+        match done {
+            Ok(()) => self.notify_on = on,
+            Err(e) => self.log.push((Level::Warn, e)),
+        }
+    }
+
+    pub fn plan_restart(&mut self, seconds: u32) {
+        let message = tr!(self, "OmniTune: Neustart, um die Updates abzuschließen.", "OmniTune: restart to finish the updates.");
+        // Tests only remember it.
+        let done = if self.persist { omni_sys::restart::schedule(seconds, message) } else { Ok(()) };
+        match done {
+            Ok(()) => self.remember_restart(Some(cache::now() + u64::from(seconds))),
+            Err(e) => self.log.push((Level::Error, e)),
+        }
+    }
+
+    pub fn cancel_restart(&mut self) {
+        let done = if self.persist { omni_sys::restart::cancel() } else { Ok(()) };
+        // Nothing to abort any more is just as good.
+        if let Err(e) = done {
+            self.log.push((Level::Warn, e));
+        }
+        self.remember_restart(None);
+    }
+
+    fn remember_restart(&mut self, at: Option<u64>) {
+        self.restart_at = at;
+        if self.persist
+            && let Err(e) = store::write_json(&restart_file(), &at.map(|at| (cache::now(), at)))
+        {
+            self.log.push((Level::Warn, e.to_string()));
+        }
+    }
+
+    pub fn export_settings(&mut self) {
+        let backup = Backup { omnitune_backup: 1, user: self.user.clone(), machine: self.saved_machine.clone() };
+        let path = std::path::PathBuf::from(self.backup_path.trim().trim_matches('"'));
+        self.backup_message = Some(match store::write_json(&path, &backup) {
+            Ok(()) => (Severity::Good, tr!(self, "Gespeichert.", "Saved.").into()),
+            Err(e) => (Severity::Critical, e.to_string()),
+        });
+    }
+
+    /// Appearance applies at once; what needs administrator rights waits for "Save".
+    pub fn import_settings(&mut self) {
+        let path = std::path::PathBuf::from(self.backup_path.trim().trim_matches('"'));
+        let read = std::fs::read(&path).map_err(|e| e.to_string());
+        self.backup_message = Some(match read.map(|b| Backup::parse(&b)) {
+            Ok(Some(backup)) => {
+                self.user = UserSettings { onboarded: true, ..backup.user };
+                self.machine = backup.machine.sanitized();
+                self.save_user();
+                (Severity::Good, tr!(self, "Übernommen. Wartungseinstellungen noch speichern.", "Taken over. Save the maintenance settings.").into())
+            }
+            Ok(None) => (Severity::Critical, tr!(self, "Das ist keine Einstellungsdatei von OmniTune.", "That is not an OmniTune settings file.").into()),
+            Err(e) => (Severity::Critical, e),
+        });
     }
 
     pub fn state(&mut self, module: Module) -> &mut ModuleState {

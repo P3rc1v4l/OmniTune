@@ -15,6 +15,9 @@ Fixes are shipped as a new release, which installed copies can pick up through t
 | Elevated environment | The environment of an elevated process is rebuilt from values Windows reports; inherited variables are dropped. Temporary files go to a protected folder |
 | Program and data folders | `Program Files\OmniTune` and `ProgramData\OmniTune` are writable by administrators only. A folder planted there beforehand is moved aside, not reused |
 | Scheduled maintenance | Fixed command line; what it does comes from the protected settings |
+| Update notice | Off by default. A per user Run entry, not elevated; it only scans, shows a notification and ends |
+| Planned restart | Only on an explicit click, through Windows itself; programs are not force closed |
+| Settings import | Only a complete OmniTune export is accepted; maintenance settings are sanitized and need the administrator prompt to be saved |
 | External tools | Started by absolute path with an argument list, without a shell |
 | Downloads | HTTPS from fixed hosts only; SHA-256 or Authenticode signature checked before use |
 | Changes to Windows | The previous state of every setting is stored so it can be restored |

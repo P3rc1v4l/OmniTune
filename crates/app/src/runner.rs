@@ -54,6 +54,8 @@ pub struct Runner {
     via_worker: bool,
     seq: u64,
     elevated: bool,
+    /// False in tests: jobs and scans are only recorded, nothing is started on the machine.
+    live: bool,
 }
 
 /// A panic inside a scan becomes a note instead of a dead spinner.
@@ -68,7 +70,7 @@ fn guarded(f: impl FnOnce() -> ScanResult) -> ScanResult {
 }
 
 impl Runner {
-    pub fn new(ui: egui::Context) -> Self {
+    pub fn new(ui: egui::Context, live: bool) -> Self {
         let (tx, rx) = channel();
         Self {
             sink: Sink { tx, ui },
@@ -78,6 +80,7 @@ impl Runner {
             via_worker: false,
             seq: 0,
             elevated: store::is_elevated(),
+            live,
         }
     }
 
@@ -90,6 +93,9 @@ impl Runner {
     }
 
     pub fn scan(&self, module: Module, generation: u64) {
+        if !self.live {
+            return;
+        }
         let sink = self.sink.clone();
         std::thread::spawn(move || {
             let early = |result| sink.send(Msg::Early { module, generation, result });
@@ -99,6 +105,9 @@ impl Runner {
     }
 
     pub fn leftovers(&self, app_id: String) {
+        if !self.live {
+            return;
+        }
         let sink = self.sink.clone();
         std::thread::spawn(move || {
             let result = guarded(|| programs::leftovers(&Ctx::silent(), &app_id));
@@ -110,6 +119,9 @@ impl Runner {
     pub fn start(&mut self, job: Job, dry_run: bool) -> u64 {
         self.seq += 1;
         let seq = self.seq;
+        if !self.live {
+            return seq;
+        }
         self.via_worker = !self.elevated && dispatch::needs_admin(&job);
         if self.via_worker {
             let cmd = self.worker.get_or_insert_with(|| worker_thread(self.sink.clone()));

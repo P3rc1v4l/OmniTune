@@ -88,9 +88,12 @@ Check ($LASTEXITCODE -eq 0) 'self update installer waits for the lock and instal
 Pop-Location
 Remove-Item Env:\OMNI_PACKAGE
 Start-Sleep -Seconds 20
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+Set-ItemProperty $run -Name 'OmniTune Updates' -Value "`"$pf\OmniTune\OmniTune.exe`" --notify"
 & $ps -NoProfile -ExecutionPolicy Bypass -File "$pf\OmniTune\Uninstall.ps1"
 Start-Sleep -Seconds 12
 Check (-not (Test-Path "$pf\OmniTune")) 'uninstalled'
 Check (-not (Get-ScheduledTask -TaskPath '\OmniTune\' -ErrorAction SilentlyContinue)) 'task removed'
+Check (-not (Get-ItemProperty $run -Name 'OmniTune Updates' -ErrorAction SilentlyContinue)) 'sign-in entry removed'
 
 if ($fail) { throw "Migration test failed: $($fail -join ', ')" }

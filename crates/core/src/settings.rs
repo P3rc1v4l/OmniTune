@@ -58,6 +58,33 @@ pub struct UserSettings {
     /// Check every area right after the program starts.
     pub scan_on_start: bool,
     pub goals: Vec<Goal>,
+    /// Recommendations the user does not want to see again, until something new turns up.
+    pub hidden: Vec<Hidden>,
+    /// The version whose news were read or are not news (first installation).
+    pub seen_version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hidden {
+    pub module: crate::Module,
+    pub keys: Vec<String>,
+}
+
+/// What the export file holds. Every part must be there, so a wrong file changes nothing.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Backup {
+    /// Format of this file; 1.
+    pub omnitune_backup: u32,
+    pub user: UserSettings,
+    pub machine: MachineSettings,
+}
+
+impl Backup {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let backup: Self = serde_json::from_slice(bytes).ok()?;
+        (backup.omnitune_backup == 1).then_some(backup)
+    }
 }
 
 impl Default for UserSettings {
@@ -75,6 +102,8 @@ impl Default for UserSettings {
             expert: false,
             scan_on_start: true,
             goals: Vec::new(),
+            hidden: Vec::new(),
+            seen_version: String::new(),
         }
     }
 }
@@ -186,6 +215,16 @@ mod tests {
         assert_eq!((s.language, s.theme, s.accent, s.scale), (Some(Lang::En), ThemeChoice::Dark, Accent::Rose, 130));
         assert_eq!(s.start_page, crate::Module::Cleanup);
         assert!(!s.onboarded && s.scan_on_start && s.animations && !s.expert);
+    }
+
+    #[test]
+    fn only_a_complete_export_is_taken_over() {
+        let backup = Backup { omnitune_backup: 1, user: UserSettings::default(), machine: MachineSettings::default() };
+        let text = serde_json::to_vec(&backup).unwrap();
+        assert!(Backup::parse(&text).is_some());
+        for wrong in ["{}", "[]", "not json", r#"{"omnitune_backup":2,"user":{},"machine":{}}"#, r#"{"omnitune_backup":1,"user":{}}"#] {
+            assert!(Backup::parse(wrong.as_bytes()).is_none(), "{wrong}");
+        }
     }
 
     #[test]

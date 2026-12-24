@@ -57,6 +57,35 @@ fn window() -> eframe::Result {
     )
 }
 
+fn notify() -> i32 {
+    use omni_core::{Action, Ctx, Lang, Module};
+    use omni_sys::{dispatch, notify, store};
+    // Sign-in is busy enough; the network needs a moment as well.
+    std::thread::sleep(std::time::Duration::from_secs(120));
+    if store::user_is_busy() {
+        return 0;
+    }
+    let found = dispatch::scan(Module::Updates, &Ctx::silent());
+    let ids: Vec<String> = found
+        .items
+        .iter()
+        .filter(|i| i.preselect && i.actions.contains(&Action::Update))
+        .map(|i| format!("{}@{}", i.id, i.to))
+        .collect();
+    if store::user_is_busy() || !notify::is_news(&ids) {
+        return 0;
+    }
+    let de = store::user_settings().language.unwrap_or_else(store::system_language) == Lang::De;
+    let n = ids.len();
+    let body = match (de, n) {
+        (true, 1) => "1 Update wartet. Öffne OmniTune, um es zu installieren.".to_string(),
+        (true, _) => format!("{n} Updates warten. Öffne OmniTune, um sie zu installieren."),
+        (false, 1) => "1 update is waiting. Open OmniTune to install it.".to_string(),
+        (false, _) => format!("{n} updates are waiting. Open OmniTune to install them."),
+    };
+    i32::from(notify::show(omni_core::product::NAME, &body).is_err())
+}
+
 /// Creates the protected data folder and takes over data from Update Center 1.x.
 fn migrate() -> std::io::Result<()> {
     use omni_sys::{paths, store};
@@ -82,6 +111,8 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("--worker") => args.get(1).map_or(2, |name| worker::run(name)),
         Some("--scheduled") => scheduled::run(dry_run),
+        // From the Run entry at sign-in: look once, tell, end.
+        Some("--notify") => notify(),
         // Used by the installer and the uninstaller (elevated).
         Some("--migrate") => i32::from(migrate().is_err()),
         Some("--apply-schedule") => {

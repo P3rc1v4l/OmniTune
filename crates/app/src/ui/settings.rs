@@ -37,6 +37,9 @@ enum Row {
     Goals,
     Expert,
     Assistant,
+    HiddenHints,
+    Notify,
+    Backup,
     Sources,
     Drivers,
     Excluded,
@@ -47,7 +50,7 @@ enum Row {
     About,
 }
 
-const ROWS: [(Tab, Row); 20] = [
+const ROWS: [(Tab, Row); 23] = [
     (Tab::Look, Row::Theme),
     (Tab::Look, Row::Accent),
     (Tab::Look, Row::Density),
@@ -60,12 +63,15 @@ const ROWS: [(Tab, Row); 20] = [
     (Tab::Behaviour, Row::Goals),
     (Tab::Behaviour, Row::Expert),
     (Tab::Behaviour, Row::Assistant),
+    (Tab::Behaviour, Row::HiddenHints),
     (Tab::Updates, Row::Sources),
     (Tab::Updates, Row::Drivers),
     (Tab::Updates, Row::Excluded),
     (Tab::Maintenance, Row::Schedule),
     (Tab::Maintenance, Row::Safety),
+    (Tab::Maintenance, Row::Notify),
     (Tab::Data, Row::History),
+    (Tab::Data, Row::Backup),
     (Tab::Data, Row::Reset),
     (Tab::About, Row::About),
 ];
@@ -95,6 +101,9 @@ fn text(app: &App, row: Row) -> (&'static str, &'static str) {
         Row::Goals => (tr!(app, "Deine Ziele", "Your goals"), tr!(app, "Bestimmen die Reihenfolge der Empfehlungen.", "Decide the order of the recommendations.")),
         Row::Expert => (tr!(app, "Erweiterte Werkzeuge", "Advanced tools"), tr!(app, "Zeigt MRT, Systemdatei- und Abbildprüfung und eigene Autostart-Einträge.", "Shows MRT, system file and image checks and own startup entries.")),
         Row::Assistant => (tr!(app, "Einrichtungsassistent", "Setup assistant"), tr!(app, "Die Einrichtung noch einmal durchgehen.", "Go through the setup again.")),
+        Row::HiddenHints => (tr!(app, "Ausgeblendete Empfehlungen", "Hidden recommendations"), tr!(app, "Auf der Startseite weggeklickte Vorschläge.", "Suggestions dismissed on the start page.")),
+        Row::Notify => (tr!(app, "Hinweis bei neuen Updates", "Note about new updates"), tr!(app, "Prüft beim Anmelden einmal und meldet sich nur, wenn es Neues gibt. Läuft nicht dauerhaft mit.", "Checks once at sign-in and only speaks up when there is something new. Does not keep running.")),
+        Row::Backup => (tr!(app, "Einstellungen sichern", "Back up settings"), tr!(app, "In eine Datei schreiben oder daraus einlesen.", "Write to a file or read from it.")),
         Row::Sources => (tr!(app, "Update-Quellen", "Update sources"), tr!(app, "Wo nach Updates gesucht wird.", "Where updates are looked for.")),
         Row::Drivers => (tr!(app, "Treiber und winget", "Drivers and winget"), tr!(app, "Welche Treiberlinie und welche Programme angeboten werden.", "Which driver branch and which apps are offered.")),
         Row::Excluded => (tr!(app, "Ausgeschlossene Updates", "Excluded updates"), tr!(app, "Werden nicht vorgeschlagen.", "Are not suggested.")),
@@ -347,6 +356,36 @@ fn control(app: &mut App, ui: &mut Ui, p: &Palette, row: Row, user: &mut UserSet
                 app.wizard = Some(onboarding::Wizard::default());
             }
         }
+        Row::HiddenHints => {
+            let n: usize = user.hidden.iter().map(|h| h.keys.len()).sum();
+            if n == 0 {
+                widgets::quiet(ui, p, tr!(app, "Nichts ausgeblendet.", "Nothing hidden."));
+            } else if ui.button(tr!(app, "Alle wieder anzeigen", "Show all again")).clicked() {
+                user.hidden.clear();
+            }
+        }
+        Row::Notify => {
+            let mut on = app.notify_on;
+            toggle(ui, p, &mut on, text(app, row).0);
+            if on != app.notify_on {
+                app.set_notify(on);
+            }
+        }
+        Row::Backup => {
+            ui.add(egui::TextEdit::singleline(&mut app.backup_path).desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                if ui.button(tr!(app, "Exportieren", "Export")).clicked() {
+                    app.export_settings();
+                }
+                if ui.button(tr!(app, "Importieren", "Import")).clicked() {
+                    app.import_settings();
+                    *user = app.user.clone();
+                }
+            });
+            if let Some((severity, message)) = &app.backup_message {
+                widgets::pill(ui, p, *severity, message);
+            }
+        }
         Row::Sources => {
             ui.horizontal_wrapped(|ui| {
                 for s in [
@@ -570,6 +609,7 @@ pub fn page(app: &mut App, ui: &mut Ui, p: &Palette) {
         if shown == 0 {
             widgets::quiet(ui, p, tr!(app, "Keine Einstellung passt dazu.", "No setting matches."));
         }
+        // An import replaced the settings while this frame was being built.
         if user != app.user {
             app.user = user;
             app.save_user();

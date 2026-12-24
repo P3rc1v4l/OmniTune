@@ -2,7 +2,7 @@
 //! edges and the dialogs that belong to the window.
 use eframe::egui::{self, Align, CornerRadius, CursorIcon, Id, Layout, Order, Rect, ResizeDirection, RichText, Sense, Stroke, Ui, ViewportCommand, pos2, vec2};
 use egui_phosphor::regular as icon;
-use omni_core::{Module, Severity, product};
+use omni_core::{Job, Module, Severity, product};
 
 use super::theme::{Palette, semi};
 use super::widgets::{self, WindowButton};
@@ -404,6 +404,10 @@ pub fn confirm_dialog(app: &mut App, ctx: &egui::Context, p: &Palette) {
                 ui.add(egui::Label::new(line).truncate());
             }
         });
+        if c.jobs.iter().any(|j| matches!(j, Job::Update { .. })) {
+            ui.add_space(4.0);
+            widgets::quiet(ui, p, tr!(app, "Schließe vorher Programme, die aktualisiert werden, sonst kann ihr Update scheitern.", "Close the apps being updated first, or their update may fail."));
+        }
         ui.add_space(8.0);
         ui.checkbox(&mut dry_run, tr!(app, "Nur Probelauf: zeigen, was passieren würde, nichts ändern", "Dry run only: show what would happen, change nothing"));
         ui.add_space(8.0);

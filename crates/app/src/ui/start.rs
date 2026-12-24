@@ -2,9 +2,9 @@
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 use egui_phosphor::regular as icon;
 use omni_core::job::Job;
-use omni_core::settings::{Frequency, Goal};
+use omni_core::settings::{Frequency, Goal, Hidden};
 use omni_core::util::format_bytes;
-use omni_core::{Action, Item, Module, Severity, Status};
+use omni_core::{Action, Item, Module, Report, Severity, Status, product};
 
 use super::settings::Tab;
 use super::theme::{Palette, semi};
@@ -24,15 +24,36 @@ pub enum Health {
     Unknown,
 }
 
+/// What a hidden recommendation remembers: a newer version or a new finding is a new key.
+fn key(item: &Item) -> String {
+    if item.to.is_empty() { item.id.clone() } else { format!("{}@{}", item.id, item.to) }
+}
+
+fn is_hidden(app: &App, module: Module, key: &str) -> bool {
+    app.user.hidden.iter().any(|h| h.module == module && h.keys.iter().any(|k| k == key))
+}
+
+fn critical(item: &Item) -> bool {
+    matches!(item.tag, Some((Severity::Critical, _)))
+}
+
 fn picked(app: &App, module: Module, action: Action) -> Vec<&Item> {
     app.modules.get(&module).filter(|s| s.stale.is_none()).map_or_else(Vec::new, |s| {
-        s.items().iter().filter(|i| i.preselect && i.actions.contains(&action)).collect()
+        s.items()
+            .iter()
+            .filter(|i| i.preselect && i.actions.contains(&action) && !is_hidden(app, module, &key(i)))
+            .collect()
     })
 }
 
 fn flagged(app: &App, module: Module) -> Vec<&Item> {
     app.modules.get(&module).filter(|s| s.stale.is_none()).map_or_else(Vec::new, |s| {
-        s.items().iter().filter(|i| matches!(i.tag, Some((Severity::Warn | Severity::Critical, _)))).collect()
+        s.items()
+            .iter()
+            .filter(|i| matches!(i.tag, Some((Severity::Warn | Severity::Critical, _))))
+            // Critical findings cannot be hidden.
+            .filter(|i| critical(i) || !is_hidden(app, module, &key(i)))
+            .collect()
     })
 }
 
@@ -71,11 +92,17 @@ pub struct Recommendation {
     /// Empty: there is only something to look at.
     pub jobs: Vec<Job>,
     pub lines: Vec<String>,
+    /// What hiding it remembers.
+    pub keys: Vec<String>,
 }
 
 fn lines(app: &App, action: Action, items: &[&Item]) -> Vec<String> {
     let label = super::list::action_label(app.lang, action);
     items.iter().map(|i| format!("{label} · {}", i.title.get(app.lang))).collect()
+}
+
+fn keys(items: &[&Item]) -> Vec<String> {
+    items.iter().map(|i| key(i)).collect()
 }
 
 fn ids(items: &[&Item]) -> Vec<String> {
@@ -108,15 +135,16 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
 
     let security = flagged(app, Module::Security);
     if !security.is_empty() {
-        let critical = security.iter().any(|i| matches!(i.tag, Some((Severity::Critical, _))));
+        let urgent = security.iter().any(|i| critical(i));
         out.push(Recommendation {
             module: Module::Security,
             title: counted(security.len(), tr!(app, "Sicherheitshinweis prüfen", "security finding to check"), tr!(app, "Sicherheitshinweise prüfen", "security findings to check")),
             why: security[0].title.get(lang).to_string(),
             undo: tr!(app, "Nur ansehen", "Look only").into(),
-            severity: if critical { Severity::Critical } else { Severity::Warn },
+            severity: if urgent { Severity::Critical } else { Severity::Warn },
             jobs: Vec::new(),
             lines: Vec::new(),
+            keys: keys(&security),
         });
     }
 
@@ -135,6 +163,7 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
             severity: Severity::Warn,
             lines: lines(app, Action::Update, &updates),
             jobs: vec![Job::Update { ids: ids(&updates) }],
+            keys: keys(&updates),
         });
     }
 
@@ -149,6 +178,7 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
             severity: Severity::Neutral,
             lines: lines(app, Action::Clean, &cleanup),
             jobs: vec![Job::Clean { ids: ids(&cleanup) }],
+            keys: keys(&cleanup),
         });
     }
 
@@ -162,6 +192,7 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
             severity: Severity::Neutral,
             lines: lines(app, Action::Apply, &tweaks),
             jobs: vec![Job::ApplyTweaks { ids: ids(&tweaks) }],
+            keys: keys(&tweaks),
         });
     }
 
@@ -175,15 +206,18 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
             severity: Severity::Warn,
             jobs: Vec::new(),
             lines: Vec::new(),
+            keys: keys(&system),
         });
     }
 
-    let startup = app
+    let enabled: Vec<&Item> = app
         .modules
         .get(&Module::Startup)
         .filter(|s| s.stale.is_none())
-        .map_or(0, |s| s.items().iter().filter(|i| i.on == Some(true)).count());
-    if startup > 8 {
+        .map_or_else(Vec::new, |s| s.items().iter().filter(|i| i.on == Some(true)).collect());
+    let startup = enabled.len();
+    // Hidden until another program adds itself.
+    if startup > 8 && enabled.iter().any(|i| !is_hidden(app, Module::Startup, &key(i))) {
         out.push(Recommendation {
             module: Module::Startup,
             title: format!("{startup} {}", tr!(app, "Programme starten mit Windows", "programs start with Windows")),
@@ -192,10 +226,11 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
             severity: Severity::Neutral,
             jobs: Vec::new(),
             lines: Vec::new(),
+            keys: keys(&enabled),
         });
     }
 
-    if app.saved_machine.schedule.frequency == Frequency::Off {
+    if app.saved_machine.schedule.frequency == Frequency::Off && !is_hidden(app, Module::Settings, "schedule") {
         out.push(Recommendation {
             module: Module::Settings,
             title: tr!(app, "Automatische Wartung einschalten", "Turn on scheduled maintenance").into(),
@@ -204,6 +239,7 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
             severity: Severity::Neutral,
             jobs: Vec::new(),
             lines: Vec::new(),
+            keys: vec!["schedule".into()],
         });
     }
 
@@ -215,6 +251,23 @@ pub fn recommendations(app: &App) -> Vec<Recommendation> {
 /// "1 update", "3 updates".
 fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Remembers what the recommendation is made of, so it stays away until something is new.
+pub fn hide(app: &mut App, module: Module, keys: &[String]) {
+    let entry = match app.user.hidden.iter().position(|h| h.module == module) {
+        Some(i) => &mut app.user.hidden[i],
+        None => {
+            app.user.hidden.push(Hidden { module, keys: Vec::new() });
+            app.user.hidden.last_mut().expect("just added")
+        }
+    };
+    for k in keys {
+        if !entry.keys.contains(k) {
+            entry.keys.push(k.clone());
+        }
+    }
+    app.save_user();
 }
 
 fn ask(app: &mut App, title: String, lines: Vec<String>, jobs: Vec<Job>) {
@@ -301,6 +354,10 @@ fn recommendation(app: &mut App, ui: &mut Ui, p: &Palette, r: &Recommendation) {
                 if ui.button(tr!(app, "Ansehen", "Look")).clicked() {
                     go(app, r.module);
                 }
+                let help = tr!(app, "Ausblenden, bis etwas Neues dazukommt", "Hide until something new turns up");
+                if r.severity != Severity::Critical && ui.button(icon::EYE_SLASH).on_hover_text(help).clicked() {
+                    hide(app, r.module, &r.keys);
+                }
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.add(egui::Label::new(RichText::new(&r.title).font(semi(14.5)).color(p.ink)).truncate());
@@ -375,6 +432,11 @@ fn result_card(app: &mut App, ui: &mut Ui, p: &Palette) {
         .collect();
     let bytes: u64 = app.batch.iter().map(|b| b.report.bytes_freed()).sum();
     let reboot = app.batch.iter().any(|b| b.report.reboot_required());
+    let mut all = Report::default();
+    app.batch.iter().for_each(|b| all.outcomes.extend(b.report.outcomes.iter().cloned()));
+    let severity = pages::report_severity(&all);
+    let skipped = all.outcomes.iter().filter(|o| o.status == Status::Skipped).count();
+    let cancelled = all.outcomes.iter().filter(|o| o.status == Status::Cancelled).count();
     let dry = app.batch.iter().all(|b| b.dry_run);
     let mut facts = Vec::new();
     for (n, label) in [
@@ -393,15 +455,27 @@ fn result_card(app: &mut App, ui: &mut Ui, p: &Palette) {
     if reboot {
         facts.push(tr!(app, "Neustart nötig", "restart needed").to_string());
     }
+    for (n, label) in [(skipped, tr!(app, "Übersprungen", "Skipped")), (cancelled, tr!(app, "Abgebrochen", "Cancelled"))] {
+        if n > 0 {
+            facts.push(format!("{label}: {n}"));
+        }
+    }
     let mut dismiss = false;
-    widgets::card(p).stroke(egui::Stroke::new(1.0, if failed.is_empty() { p.good } else { p.crit })).show(ui, |ui| {
+    let color = match severity {
+        Severity::Critical => p.crit,
+        Severity::Warn => p.warn,
+        _ => p.good,
+    };
+    widgets::card(p).stroke(egui::Stroke::new(1.0, color)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let title = if dry {
             tr!(app, "Probelauf fertig, nichts wurde geändert", "Dry run done, nothing was changed").to_string()
-        } else if failed.is_empty() {
-            tr!(app, "Fertig", "Done").to_string()
-        } else {
+        } else if !failed.is_empty() {
             format!("{}: {}", tr!(app, "Fehlgeschlagen", "Failed"), failed.len())
+        } else if skipped + cancelled > 0 {
+            tr!(app, "Nicht alles erledigt", "Not everything was done").to_string()
+        } else {
+            tr!(app, "Fertig", "Done").to_string()
         };
         widgets::title(ui, p, &title, 17.0);
         if !facts.is_empty() {
@@ -409,6 +483,22 @@ fn result_card(app: &mut App, ui: &mut Ui, p: &Palette) {
         }
         for line in failed.iter().take(5) {
             ui.add(egui::Label::new(RichText::new(line).color(p.crit)).wrap());
+        }
+        if reboot && !dry && app.restart_at.is_none() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(tr!(app, "Jetzt neu starten", "Restart now")).clicked() {
+                    app.plan_restart(60);
+                }
+                ui.label(tr!(app, "oder um", "or at"));
+                ui.add(egui::TextEdit::singleline(&mut app.restart_time).desired_width(60.0).char_limit(5));
+                let seconds = omni_sys::restart::seconds_until_today(&app.restart_time);
+                if widgets::button(ui, tr!(app, "Neustart planen", "Plan restart"), seconds.is_some()).clicked()
+                    && let Some(seconds) = seconds
+                {
+                    app.plan_restart(seconds);
+                }
+            });
+            widgets::quiet(ui, p, tr!(app, "Vorher nicht gespeicherte Arbeit sichern.", "Save unsaved work first."));
         }
         ui.horizontal(|ui| {
             if ui.button(tr!(app, "Details im Verlauf", "Details in history")).clicked() {
@@ -420,6 +510,57 @@ fn result_card(app: &mut App, ui: &mut Ui, p: &Palette) {
     if dismiss {
         app.batch.clear();
     }
+    ui.add_space(10.0);
+}
+
+/// A planned restart stays visible, also after the program was closed and opened again.
+fn restart_card(app: &mut App, ui: &mut Ui, p: &Palette) {
+    let Some(at) = app.restart_at else { return };
+    let left = at.saturating_sub(crate::cache::now());
+    if left == 0 {
+        return;
+    }
+    widgets::card(p).fill(p.signal_soft).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            let text = if app.lang == omni_core::Lang::De {
+                format!("Neustart in {} Minuten geplant.", left.div_ceil(60))
+            } else {
+                format!("Restart planned in {} minutes.", left.div_ceil(60))
+            };
+            ui.label(RichText::new(text).font(semi(14.0)).color(p.ink));
+            if ui.button(tr!(app, "Neustart abbrechen", "Cancel restart")).clicked() {
+                app.cancel_restart();
+            }
+        });
+    });
+    ui.add_space(10.0);
+}
+
+/// Shown once after an update.
+const NEWS: [(&str, &str); 4] = [
+    ("Empfehlungen lassen sich ausblenden, bis etwas Neues dazukommt.", "Recommendations can be hidden until something new turns up."),
+    ("Neustart nach Updates sofort oder zur Wunschzeit.", "Restart after updates now or at a time of your choice."),
+    ("Auf Wunsch ein Hinweis beim Anmelden, wenn Updates da sind (Einstellungen, Wartung).", "If you like, a note at sign-in when updates are waiting (Settings, Maintenance)."),
+    ("Einstellungen sichern und wieder einlesen (Einstellungen, Daten).", "Export and import settings (Settings, Data)."),
+];
+
+fn news_card(app: &mut App, ui: &mut Ui, p: &Palette) {
+    if app.user.seen_version == product::VERSION {
+        return;
+    }
+    widgets::card(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        widgets::title(ui, p, &format!("{} {}", tr!(app, "Neu in Version", "New in version"), product::VERSION), 15.0);
+        for (de, en) in NEWS {
+            let line = if app.lang == omni_core::Lang::De { de } else { en };
+            ui.add(egui::Label::new(RichText::new(format!("•  {line}")).color(p.ink2)).wrap());
+        }
+        if ui.button(tr!(app, "Verstanden", "Got it")).clicked() {
+            app.user.seen_version = product::VERSION.into();
+            app.save_user();
+        }
+    });
     ui.add_space(10.0);
 }
 
@@ -435,7 +576,9 @@ fn totals(app: &App) -> (u64, usize) {
 pub fn page(app: &mut App, ui: &mut Ui, p: &Palette) {
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.set_max_width(ui.available_width().min(1000.0));
+        restart_card(app, ui, p);
         result_card(app, ui, p);
+        news_card(app, ui, p);
         let found = recommendations(app);
         hero(app, ui, p, &found);
         ui.add_space(14.0);

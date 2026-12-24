@@ -3,7 +3,7 @@
 use eframe::egui::{self, Align, Layout, RichText, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
 use omni_core::settings::Frequency;
-use omni_core::{Lang, Module};
+use omni_core::{Lang, Module, product};
 
 use super::theme::{Palette, semi};
 use super::{App, SCAN_MODULES, settings, tr, widgets};
@@ -123,6 +123,8 @@ fn plan(app: &App) -> String {
 
 fn finish(app: &mut App, keep_machine: bool) {
     app.user.onboarded = true;
+    // Nothing is news to someone who has just been shown the program.
+    app.user.seen_version = product::VERSION.into();
     app.save_user();
     app.wizard = None;
     let changed = serde_json::to_string(&app.machine).ok() != serde_json::to_string(&app.saved_machine).ok();

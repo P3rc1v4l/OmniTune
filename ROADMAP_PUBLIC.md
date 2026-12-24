@@ -10,16 +10,14 @@
 - Neues Logo
 
 ## 📋 Planned
-- Hinweise, wenn neue Updates da sind
-- Neustart zur Wunschzeit
 - Mehr Hersteller-Treiber (MSI, Gigabyte, Acer)
-- Export und Import der Einstellungen
+- Updates je Programm priorisieren
 
 ## ✅ Recently Shipped
+- v3.1.0: Hinweis auf neue Updates, Neustart zur Wunschzeit, Einstellungen sichern
 - v3.0.0: Neue Oberfläche, Einrichtungsassistent, viel mehr Einstellungen, schnellerer Start
 - v2.1.0: Leistungs-Check, Netzwerktest und „Alles zurücknehmen“
 - v2.0.2: Überall OmniTune, auch beim Download
-- v2.0.1: Sicheres Entpacken von App-Updates und Treiberpaketen
 
 ---
 <!--

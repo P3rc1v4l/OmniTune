@@ -608,3 +608,73 @@ fn live_parallel_scan() {
         assert!(!r.items.is_empty(), "{m:?}");
     }
 }
+
+#[test]
+fn hidden_recommendations_return_only_with_something_new() {
+    use super::start::{hide, recommendations};
+    let mut app = busy_app(&Default::default(), Module::Overview);
+    let updates = |app: &App| recommendations(app).into_iter().find(|r| r.module == Module::Updates);
+    let found = updates(&app).expect("updates recommended");
+    hide(&mut app, found.module, &found.keys);
+    assert!(updates(&app).is_none());
+    // A newer version of the same program is something new.
+    app.state(Module::Updates).result.as_mut().unwrap().items[0].to = "130.0".into();
+    assert_eq!(updates(&app).expect("back").keys.len(), 1);
+}
+
+#[test]
+fn critical_findings_cannot_be_hidden() {
+    use super::start::{hide, recommendations};
+    let mut app = busy_app(&Default::default(), Module::Overview);
+    let items = &mut app.state(Module::Security).result.as_mut().unwrap().items;
+    items[0].tag = Some((Severity::Critical, Text::raw("x")));
+    let found = recommendations(&app).into_iter().find(|r| r.module == Module::Security).unwrap();
+    hide(&mut app, Module::Security, &found.keys);
+    let left = recommendations(&app).into_iter().find(|r| r.module == Module::Security).unwrap();
+    assert_eq!(left.keys.len(), 1);
+}
+
+#[test]
+fn settings_survive_export_and_import() {
+    let path = std::env::temp_dir().join(format!("omni-backup-{}.json", std::process::id()));
+    let mut app = busy_app(&Default::default(), Module::Settings);
+    app.backup_path = path.display().to_string();
+    app.user.scale = 130;
+    app.saved_machine.log_retention_days = 90;
+    app.export_settings();
+    app.user.scale = 100;
+    app.machine.log_retention_days = 7;
+    app.import_settings();
+    assert_eq!((app.user.scale, app.machine.log_retention_days), (130, 90));
+    std::fs::write(&path, "{}").unwrap();
+    app.user.scale = 115;
+    app.import_settings();
+    assert_eq!(app.user.scale, 115, "a wrong file changes nothing");
+    assert_eq!(app.backup_message.as_ref().unwrap().0, Severity::Critical);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn skipped_and_cancelled_steps_are_not_reported_as_done() {
+    use egui_kittest::kittest::Queryable;
+    let mut report = Report::default();
+    report.push(Text::raw("a"), Status::Done, Text::default());
+    report.push(Text::raw("b"), Status::Skipped, Text::default());
+    report.push(Text::raw("c"), Status::Cancelled, Text::default());
+    let mut app: Option<App> = None;
+    let mut h = Harness::builder().with_size(eframe::egui::vec2(1240.0, 800.0)).with_accessibility_check(false).build_ui(move |ui| match app.as_mut() {
+        None => {
+            theme::fonts(ui.ctx());
+            let mut a = App::new(ui.ctx(), false);
+            sample(&mut a, Module::Overview, ThemeChoice::Light);
+            a.batch = vec![super::Done { module: Module::Updates, dry_run: false, report: report.clone() }];
+            app = Some(a);
+        }
+        Some(a) => a.draw(ui),
+    });
+    h.run_steps(4);
+    for label in ["Nicht alles erledigt", "Updates installiert: 1  ·  Übersprungen: 1  ·  Abgebrochen: 1"] {
+        assert!(h.query_by_label(label).is_some(), "{label}");
+    }
+    assert!(h.query_by_label("Fertig").is_none());
+}

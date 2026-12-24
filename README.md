@@ -22,7 +22,7 @@ Start „Unbekannter Herausgeber“ ([docs/CODE_SIGNING.md](docs/CODE_SIGNING.md
 
 | Bereich | Was er tut |
 |---|---|
-| **Start** | Zustand des PCs, die nächsten Schritte mit Begründung, „Alles Empfohlene ausführen“, Auslastung live |
+| **Start** | Zustand des PCs, die nächsten Schritte mit Begründung (ausblendbar), „Alles Empfohlene ausführen“, Neustart sofort oder zur Wunschzeit, Auslastung live |
 | **Updates** | winget, Chocolatey, Windows Update mit Treibern, Microsoft Store, Office, Defender-Signaturen, NVIDIA-Treiber, Hersteller-Treiber (ASUS, Dell, HP, Lenovo), Programme mit eigenem Updater, OmniTune selbst. Pakete lassen sich ausschließen |
 | **Bereinigung** | Temporäre Dateien, Windows-Reste, Browser- und Entwickler-Caches, mit Größe vorab. Keine Cookies, Passwörter oder Verläufe |
 | **Optimierung** | Rund 60 Windows-Einstellungen (Datenschutz, Suche, Explorer, Taskleiste, Leistung, Spiele, Energie, KI und Edge, Speicher, Komfort). Jede zeigt Risiko und Nebenwirkung und lässt sich exakt zurücknehmen, auch alle auf einmal |
@@ -31,7 +31,7 @@ Start „Unbekannter Herausgeber“ ([docs/CODE_SIGNING.md](docs/CODE_SIGNING.md
 | **Sicherheit** | Schutzstatus, Defender-Schnell- und -Vollscan, MRT, Systemdateien und Windows-Abbild prüfen und reparieren |
 | **System** | Leistungs-Check mit Hinweisen, Geräte- und Laufwerksdaten, Wiederherstellungspunkt, TRIM, DNS-Cache, Netzwerktest |
 | **Verlauf** | Alles, was getan wurde, mit Protokoll, kopierbar |
-| **Einstellungen** | Design, Akzentfarbe, Dichte, Größe, Seitenleiste, Sprache, Startseite, Ziele, Update-Quellen, geplante Wartung; mit Suche |
+| **Einstellungen** | Design, Akzentfarbe, Dichte, Größe, Seitenleiste, Sprache, Startseite, Ziele, Update-Quellen, geplante Wartung, Hinweis auf neue Updates, Export und Import; mit Suche |
 
 Beim ersten Start führt ein Assistent durch Sprache, Design, Ziele und Wartung. Bedienung: Suche
 über alles mit Strg+F, neu prüfen mit F5, Rechtsklick in den Listen. Im Bestätigungsfenster zeigt
@@ -51,6 +51,7 @@ Kennungen an. Details: [SECURITY.md](SECURITY.md).
 | `C:\ProgramData\OmniTune` | Wartungseinstellungen, Verlauf, Sicherungen (nur Administratoren dürfen schreiben) |
 | `%APPDATA%\OmniTune` | Darstellung und das letzte Prüfergebnis |
 | Aufgabenplanung `\OmniTune\Wartung` | Geplante Wartung |
+| `HKCU\…\CurrentVersion\Run`, Wert `OmniTune Updates` | Nur wenn der Update-Hinweis eingeschaltet ist: prüft beim Anmelden einmal und beendet sich |
 
 Deinstallieren: *Einstellungen → Apps → Installierte Apps → OmniTune*.
 

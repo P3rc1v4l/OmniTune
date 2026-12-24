@@ -2,6 +2,23 @@
 
 Alle relevanten Änderungen an OmniTune (bis v1.7.0 „Update Center“, bis v1.2.0 „ALERION Update“). Format nach *Keep a Changelog*, Versionierung nach SemVer.
 
+## [3.1.0] - 2026-12-24
+### Added
+- Empfehlungen auf der Startseite lassen sich ausblenden, bis etwas Neues dazukommt. Kritische
+  Sicherheitshinweise bleiben immer sichtbar.
+- Neustart nach Updates sofort oder zur Wunschzeit, mit Abbrechen. Programme werden nicht zum
+  Schließen gezwungen.
+- Auf Wunsch (Standard: aus) ein Hinweis beim Anmelden, wenn neue Updates warten.
+- Einstellungen exportieren und importieren.
+- „Neu in Version …“ einmalig nach einem Update.
+- Hinweis im Bestätigungsfenster, vor Updates die betroffenen Programme zu schließen.
+
+### Fixed
+- Die Zusammenfassung meldet nicht mehr „Fertig“, wenn Schritte übersprungen oder abgebrochen wurden.
+
+### Changed
+- `sha2` 0.11 und `walkdir` 3.
+
 ## [3.0.0] - 2026-12-23
 ### Added
 - **Neue Oberfläche**: eigene Titelleiste (ohne Windows-Rahmen) mit Suche über alle Seiten,

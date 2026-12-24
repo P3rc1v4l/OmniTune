@@ -53,6 +53,9 @@ foreach ($dir in @([Environment]::GetFolderPath('Desktop'), (Join-Path $programD
     Remove-Item -LiteralPath (Join-Path $dir 'OmniTune.lnk') -Force -ErrorAction SilentlyContinue
 }
 Remove-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OmniTune' -Recurse -Force -ErrorAction SilentlyContinue
+# The optional notification at sign-in (of the account that uninstalls).
+Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'OmniTune Updates' -ErrorAction SilentlyContinue
+Remove-Item 'HKCU:\Software\Classes\AppUserModelId\ALERION.OmniTune' -Recurse -Force -ErrorAction SilentlyContinue
 if (-not $KeepData) {
     foreach ($d in @((Join-Path $programData 'OmniTune'), (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'OmniTune'))) {
         # rd does not follow links that may sit in these folders.
