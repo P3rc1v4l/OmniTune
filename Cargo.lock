@@ -2303,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "omni-app"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "eframe",
  "egui-phosphor",
@@ -2319,7 +2319,7 @@ dependencies = [
 
 [[package]]
 name = "omni-core"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "regex",
  "serde",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "omni-sys"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "omni-core",
  "regex",
@@ -4319,6 +4319,17 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
+
+[[package]]
+name = "xtask"
+version = "3.3.0"
+dependencies = [
+ "omni-sys",
+ "serde_json",
+ "sha2",
+ "windows-registry",
+ "zip",
+]
 
 [[package]]
 name = "yoke"

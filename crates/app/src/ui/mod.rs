@@ -6,7 +6,7 @@ mod settings;
 mod shell;
 mod start;
 pub mod theme;
-mod widgets;
+pub(crate) mod widgets;
 #[cfg(test)]
 mod tests;
 

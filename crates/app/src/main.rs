@@ -7,6 +7,7 @@ mod exec;
 mod ipc;
 mod runner;
 mod scheduled;
+mod setup_ui;
 mod ui;
 mod worker;
 
@@ -109,8 +110,53 @@ fn migrate() -> std::io::Result<()> {
     Ok(())
 }
 
+/// `--install` and `--uninstall`: asks for administrator rights if needed and runs from a place
+/// other programs cannot write to.
+fn setup(args: &[String]) -> i32 {
+    use omni_sys::setup::{self, Options};
+    let install = args[0] == "--install";
+    let options = match Options::parse(&args[1..]) {
+        Ok(options) => options,
+        Err(e) => {
+            eprintln!("{e}");
+            return 64;
+        }
+    };
+    if !omni_sys::store::is_elevated() {
+        let code = setup::elevate(args);
+        if code != 0 {
+            eprintln!("OmniTune setup failed (code {code}), see install.log");
+        }
+        return code;
+    }
+    if !install {
+        return setup::uninstall(&options);
+    }
+    if let Some(code) = setup::relocate_installer(args) {
+        return code;
+    }
+    let extras = setup::Extras {
+        files: &[
+            ("LICENSE", include_str!("../../../LICENSE")),
+            ("THIRD_PARTY_LICENSES.txt", include_str!("../../../THIRD_PARTY_LICENSES.txt")),
+        ],
+    };
+    setup::install(&options, &extras, setup_ui::ask)
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // The setup file is this program under another name.
+    let setup_file = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()))
+        .is_some_and(|n| n.starts_with("omnitune-setup"));
+    if setup_file && args.is_empty() {
+        args.push("--install".into());
+    }
+    if matches!(args.first().map(String::as_str), Some("--install" | "--uninstall")) {
+        std::process::exit(setup(&args));
+    }
     let dry_run = args.iter().any(|a| a == "--dry-run");
     // Elevated (window started "as administrator" included): clean the inherited environment
     // before anything else runs.

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/sys", "crates/app"]
+members = ["crates/core", "crates/sys", "crates/app", "xtask"]
 
 [workspace.package]
-version = "3.2.0"
+version = "3.3.0"
 edition = "2024"
 license = "LicenseRef-Proprietary"
 

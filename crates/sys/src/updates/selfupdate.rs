@@ -177,7 +177,7 @@ fn extract(archive: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The folder holding VERSION and Install.ps1: the package root or its single subfolder.
+/// The folder holding VERSION and OmniTune.exe: the package root or its single subfolder.
 fn package_root(dir: &Path, version: &str) -> Result<PathBuf, String> {
     let subfolders = fs::read_dir(dir)
         .into_iter()
@@ -193,7 +193,7 @@ fn package_root(dir: &Path, version: &str) -> Result<PathBuf, String> {
     if found.trim_start_matches('\u{feff}').trim() != version {
         return Err("package version does not match the release".into());
     }
-    if !root.join("Install.ps1").is_file() {
+    if !root.join("OmniTune.exe").is_file() {
         return Err("package has no installer".into());
     }
     Ok(root)
@@ -230,19 +230,9 @@ fn prepare(offer: &Offer, cancel: &Cancel) -> Result<PathBuf, String> {
 /// Not waited for: the installer closes this program and replaces its files.
 fn start_installer(root: &Path) -> std::io::Result<()> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let shell = paths::system32().join(r"WindowsPowerShell\v1.0");
-    // Modules only from admin protected folders, not from the user's profile.
-    let modules = format!(
-        "{};{}",
-        paths::program_files().join(r"WindowsPowerShell\Modules").display(),
-        shell.join("Modules").display()
-    );
-    Command::new(shell.join("powershell.exe"))
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(root.join("Install.ps1"))
-        .args(["-Quiet", "-NoLaunch"])
-        .args(std::env::args().any(|a| a == "--scheduled").then_some("-Unattended"))
-        .env("PSModulePath", modules)
+    Command::new(root.join("OmniTune.exe"))
+        .args(["--install", "--quiet", "--no-launch"])
+        .args(std::env::args().any(|a| a == "--scheduled").then_some("--unattended"))
         .current_dir(paths::system32())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -371,13 +361,13 @@ mod tests {
             let zip = zip_with(&dir, &[(evil, "x")]);
             assert!(extract(&zip, &dir.join("bad")).is_err(), "{evil}");
         }
-        let good = zip_with(&dir, &[("VERSION", "2.1.0\r\n"), ("Install.ps1", ""), ("src\\a.ps1", "")]);
+        let good = zip_with(&dir, &[("VERSION", "2.1.0\r\n"), ("OmniTune.exe", "x"), ("src\\a.ps1", "")]);
         let out = dir.join("good");
         extract(&good, &out).unwrap();
         assert!(out.join("src").join("a.ps1").is_file());
         assert_eq!(package_root(&out, "2.1.0").unwrap(), out);
         assert!(package_root(&out, "2.2.0").is_err());
-        fs::remove_file(out.join("Install.ps1")).unwrap();
+        fs::remove_file(out.join("OmniTune.exe")).unwrap();
         assert!(package_root(&out, "2.1.0").is_err());
         assert_eq!(file_hash(&good).unwrap().len(), 64);
         fs::remove_dir_all(&dir).unwrap();

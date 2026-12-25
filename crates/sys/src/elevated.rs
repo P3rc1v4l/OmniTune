@@ -75,15 +75,14 @@ fn trusted_variables(temp: &std::path::Path) -> Vec<(&'static str, OsString)> {
     ]
 }
 
-/// Must run before any other thread exists. Returns the private temp folder.
-pub fn harden_process() -> std::io::Result<PathBuf> {
-    let data = paths::machine_data();
-    store::harden(&data)?;
-    let temp = data.join("tmp");
-    if store::is_reparse(&temp) {
-        std::fs::remove_dir(&temp)?;
-    }
-    std::fs::create_dir_all(&temp)?;
+/// Replaces the inherited environment by a trusted one. Must run while there is only one thread.
+pub fn clean_environment(temp: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(temp)?;
+    apply_variables(temp);
+    Ok(())
+}
+
+fn apply_variables(temp: &std::path::Path) {
     let inherited: Vec<OsString> = std::env::vars_os()
         .map(|(k, _)| k)
         .filter(|k| {
@@ -92,7 +91,7 @@ pub fn harden_process() -> std::io::Result<PathBuf> {
             !name.starts_with('=') && !KEPT.iter().any(|keep| name.eq_ignore_ascii_case(keep))
         })
         .collect();
-    let trusted = trusted_variables(&temp);
+    let trusted = trusted_variables(temp);
     // SAFETY: called from `main` while the process is still single threaded.
     unsafe {
         for name in inherited {
@@ -102,6 +101,18 @@ pub fn harden_process() -> std::io::Result<PathBuf> {
             std::env::set_var(name, value);
         }
     }
+}
+
+/// Must run before any other thread exists. Returns the private temp folder.
+pub fn harden_process() -> std::io::Result<PathBuf> {
+    let data = paths::machine_data();
+    store::harden(&data)?;
+    let temp = data.join("tmp");
+    if store::is_reparse(&temp) {
+        std::fs::remove_dir(&temp)?;
+    }
+    std::fs::create_dir_all(&temp)?;
+    apply_variables(&temp);
     com_security();
     Ok(temp)
 }

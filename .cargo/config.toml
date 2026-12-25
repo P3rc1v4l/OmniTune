@@ -1,7 +1,11 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
 # Local GNU builds (no Visual Studio): GNU ld crashes with llvm-dlltool import libs, so link with LLD.
 [target.x86_64-pc-windows-gnu]
 rustflags = ["-Clinker=rust-lld", "-Clinker-flavor=ld.lld", "-Clink-self-contained=yes"]
 
 # Release builds: the C runtime is part of the program, a fresh Windows has no vcruntime140.dll.
+# Imported DLLs come from System32 only: the setup file may be started from a download folder.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-Ctarget-feature=+crt-static"]
+rustflags = ["-Ctarget-feature=+crt-static", "-Clink-arg=/DEPENDENTLOADFLAG:0x800"]

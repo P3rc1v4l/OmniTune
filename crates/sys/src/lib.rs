@@ -12,6 +12,7 @@ pub mod programs;
 pub mod restart;
 pub mod schedule;
 pub mod security;
+pub mod setup;
 pub mod startup;
 pub mod store;
 pub mod system;

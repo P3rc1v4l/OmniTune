@@ -508,7 +508,6 @@ pub(crate) fn shortcut_target(lnk: &Path) -> Option<(String, String)> {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn create_shortcut(lnk: &Path, target: &Path, args: &str) -> windows::core::Result<()> {
     let _com = Com::init();
     let (lnk, target, args) = (wide(lnk), wide(target), wide(args));
