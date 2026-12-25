@@ -42,7 +42,8 @@ impl Question {
         let usual = path.as_os_str().eq_ignore_ascii_case(self.default.as_os_str());
         match (!usual).then(|| setup::root_problem(&path)).flatten() {
             Some(why) => self.problem = why,
-            None => self.chosen = Some(path),
+            // The usual place in its own spelling: the installer compares it.
+            None => self.chosen = Some(if usual { self.default.clone() } else { path }),
         }
     }
 

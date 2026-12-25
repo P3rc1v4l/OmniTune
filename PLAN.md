@@ -12,7 +12,7 @@ Stand und Abnahmekriterien. Diese Datei wird während der Arbeit fortgeschrieben
 | Gestaltung | Aufbau wie Arke/Argus (Seitenleiste, Suche oben, Kennzahlen, dichte Listen, Detailspalte, Statusleiste), Farben Newcas | Nur Anordnung übernommen, kein Code oder Grafiken (AGPL) |
 | Rechte | Oberfläche ohne Admin. Arbeiter-Prozess mit Admin nur bei Bedarf (eine UAC-Abfrage je Sitzung) | Der Arbeiter nimmt nur bekannte Operationen mit geprüften Parametern an, nie Befehle oder Pfade |
 | Geplante Wartung | Aufgabe `\OmniTune\Wartung` startet `OmniTune.exe --scheduled` | Einstellungen dafür liegen nur admin-schreibbar in `ProgramData` |
-| Repo/Assets | seit 2.0.2 `P3rc1v4l/OmniTune`, `OmniTune-v*.zip`; `UpdateCenter-v*.zip` und `ALERION-Update-v*.zip` zusätzlich | ältere Versionen aktualisieren sich daran |
+| Repo/Assets | seit 2.0.2 `P3rc1v4l/OmniTune`, `OmniTune-v*.zip` | ab 3.3.0 ohne die 1.x-Namen |
 
 ## Aufbau
 
@@ -20,12 +20,12 @@ Stand und Abnahmekriterien. Diese Datei wird während der Arbeit fortgeschrieben
 - `crates/sys` – Windows-Zugriffe (Registry, Dienste, Aufgaben, Windows Update, Prozesse, Dateien)
 - `crates/app` – `OmniTune.exe`: Oberfläche, Arbeiter (`--worker`), Wartung (`--scheduled`), Kommandozeile
 
-## Vertrag mit 1.x (darf nicht brechen)
+## Vertrag mit installierten Versionen (darf nicht brechen)
 
-- Release enthält `UpdateCenter-vX.zip` und `ALERION-Update-vX.zip`, je mit `.sha256`
-- Paket-Wurzel: `VERSION` (= Tag), `Install.ps1`, `src\UpdateEngine.ps1` (1.x prüft, dass es existiert)
-- `Install.ps1 -Quiet -NoLaunch` (1.x und Alerion Hub)
-- Migration: Einstellungen, Ausschlüsse, Zeitplan, Verlauf; alte Aufgaben, Verknüpfungen und Ordner erst nach Erfolg entfernen, sonst Rücknahme
+- Paket-Wurzel: `VERSION` (= Tag), `Install.ps1`, `OmniTune.exe`
+- `Install.ps1 -Quiet -NoLaunch [-Unattended] [-Target]` (Alerion Hub und Selbst-Update bis 3.2.0) leitet an
+  `OmniTune.exe --install` weiter, wartet und gibt dessen Exit-Code zurück
+- Registry-Schlüssel `HKLM\...\Uninstall\OmniTune` (Alerion Hub prüft ihn)
 
 ## Module und Abnahme
 
@@ -43,7 +43,7 @@ Jedes Modul: fertig erst mit Anzeige, Aktion, Abbruch, Fehlertext, Verlaufseintr
 | Sicherheit | Zustand, Defender-Scans, MRT, SFC/DISM mit Fortschritt | gebaut; Scans nie echt ausgeführt |
 | System | Kennzahlen live, Laufwerke, Wiederherstellungspunkt, TRIM | gebaut; Lesen geprüft |
 | Verlauf/Einstellungen | kopierbar, Zeitplan, Autostart, Darstellung | fertig |
-| Installer/Migration | 1.7.0 aktualisiert sich über den alten Updater | gebaut; Prüfung auf CI |
+| Installer (in Rust) | 3.2.0 aktualisiert sich; Umzug; Deinstallation | gebaut; Prüfung auf CI |
 | CI/Release | MSVC-Release auf GitHub, Prüfsummen, erst Vorabversion, dann „latest" | gebaut |
 
 ## Regeln für Optimierungen

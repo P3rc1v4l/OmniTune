@@ -2,6 +2,17 @@
 
 Alle relevanten Änderungen an OmniTune (bis v1.7.0 „Update Center“, bis v1.2.0 „ALERION Update“). Format nach *Keep a Changelog*, Versionierung nach SemVer.
 
+## [3.3.0] - 2026-12-25
+### Changed
+- **Installer und Deinstaller sind jetzt Teil des Programms** (in Rust). Die Setup-Datei ist OmniTune
+  selbst; die Ordnerwahl sieht aus wie die App. `Install.ps1` leitet nur noch weiter.
+- Build-Werkzeuge und Installationstest ebenfalls in Rust.
+
+### Removed
+- Umstieg von Update Center 1.x und Selbst-Update von OmniTune bis 2.0.1 (dort zuerst 3.2.0
+  installieren), `get.ps1`, `Install.cmd` und
+  `Uninstall.ps1` (Deinstallieren über die Windows-Einstellungen).
+
 ## [3.2.0] - 2026-12-24
 ### Added
 - **Installationsordner wählbar**: Beim ersten Installieren fragt ein Fenster, wohin OmniTune soll

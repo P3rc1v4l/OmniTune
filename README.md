@@ -1,21 +1,20 @@
 # OmniTune
 
-> Den eigenen Windows-PC aktuell, sauber und richtig eingestellt halten. · v3.0.0
+> Den eigenen Windows-PC aktuell, sauber und richtig eingestellt halten. · v3.3.0
 
 OmniTune (bis v1.7 „Update Center“) ist ein Werkzeug für Windows 10 und 11: Updates, Bereinigung,
 Windows-Einstellungen, Autostart, Programme und Sicherheit in einem Programm. Geschrieben in Rust,
-ein einziges Programm, keine PowerShell-Oberfläche, kein Hintergrundprozess.
+ein einziges Programm, das sich auch selbst installiert und entfernt, ohne Hintergrundprozess.
 
 ## Installieren
 
 | Weg | So geht's |
 |---|---|
 | **Setup** | Auf der [Release-Seite](https://github.com/P3rc1v4l/OmniTune/releases/latest) `OmniTune-Setup-vX.Y.Z.exe` laden, starten, Administrator-Abfrage bestätigen |
-| **Ein Befehl** | `irm https://raw.githubusercontent.com/P3rc1v4l/OmniTune/main/get.ps1 \| iex` (sicherster Weg) |
-| **ZIP** | `OmniTune-vX.Y.Z.zip` entpacken, `Install.cmd` starten |
+| **ZIP** | `OmniTune-vX.Y.Z.zip` entpacken, `OmniTune.exe --install` ausführen |
 
-Eine installierte 1.x-Version aktualisiert sich selbst auf OmniTune und übernimmt Einstellungen,
-Ausschlüsse, Zeitplan und Verlauf. Ohne Signaturzertifikat meldet Windows SmartScreen beim ersten
+Ab 3.3.0 gibt es keinen Umstieg mehr von Update Center 1.x oder OmniTune bis 2.0.1; dort zuerst 3.2.0
+installieren. Ohne Signaturzertifikat meldet Windows SmartScreen beim ersten
 Start „Unbekannter Herausgeber“ ([docs/CODE_SIGNING.md](docs/CODE_SIGNING.md)).
 
 ## Funktionen
@@ -69,7 +68,8 @@ Deinstallieren: *Einstellungen → Apps → Installierte Apps → OmniTune*.
 
 ## Bauen
 
-Rust (stable) und die MSVC-Werkzeuge: `cargo build --release`. Ohne Visual Studio: siehe
+Rust (stable) und die MSVC-Werkzeuge: `cargo build --release`, dann `cargo xtask package` für die
+Release-Dateien. Nach geänderten Abhängigkeiten `cargo xtask licenses`. Ohne Visual Studio: siehe
 [PLAN.md](PLAN.md). Tests: `cargo test --workspace`.
 
 ## Feedback

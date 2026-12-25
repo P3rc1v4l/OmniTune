@@ -10,6 +10,7 @@ Fixes are shipped as a new release, which installed copies can pick up through t
 
 | Area | Measure |
 |---|---|
+| Installer | Built into the program (`--install`, `--uninstall`). `Install.ps1` only forwards to it for Alerion Hub and older versions |
 | Least privilege | The window runs without administrator rights. A separate elevated worker starts only when an action needs it, only from the installed copy, and ends after 20 idle minutes |
 | Worker channel | Named pipe with a random name; both ends check that the other side is the installed program. The worker accepts a fixed set of operations with validated ids, never commands or paths |
 | Elevated environment | The environment of an elevated process is rebuilt from values Windows reports; inherited variables are dropped. Temporary files go to a protected folder |
@@ -29,8 +30,9 @@ Fixes are shipped as a new release, which installed copies can pick up through t
 - Releases are not code signed yet. The SHA-256 file lives in the same GitHub release as the package:
   it proves an intact download, not who published it. Protect the GitHub account with two-factor
   authentication.
-- Setup.exe and the ZIP are unpacked into the user's temporary folder before the administrator
-  prompt, as with most installers. Software already running as this user could change them there.
-  The one line command (`get.ps1`) downloads only after elevation and does not have this gap.
+- The setup file usually lies in a folder this user can write to (Downloads). After the
+  administrator prompt it copies itself to Program Files and continues there, and it loads Windows
+  DLLs from System32 only. Software already running as this user could still swap the file before
+  the prompt, as with most installers.
 - Software running as the same user can read what the window shows and change the appearance
   settings; it cannot make the elevated worker run anything outside its fixed operations.

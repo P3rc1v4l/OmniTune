@@ -499,7 +499,7 @@ pub fn install(o: &Options, extras: &Extras<'_>, ask: impl FnOnce(&Path) -> Opti
         Err(f) => {
             log.line(&format!("ABORT: {}", f.text));
             eprintln!("{}", f.text);
-            if !o.quiet {
+            if !o.quiet && !o.unattended {
                 process::message(&f.text);
             }
             f.code
@@ -575,8 +575,9 @@ pub fn uninstall(o: &Options) -> i32 {
     if let Some(r) = &root {
         let _ = fs::remove_dir(r);
     }
-    if let Some(dir) = me.parent().filter(|d| crate::programs::common::under(d, &staging(), true)) {
-        delete_later(&[dir]);
+    // Everything left of installers and updates, this copy included.
+    if crate::programs::common::under(&me, &staging(), true) {
+        delete_later(&[&staging()]);
     }
     0
 }

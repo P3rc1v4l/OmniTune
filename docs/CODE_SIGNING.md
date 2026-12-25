@@ -12,7 +12,8 @@ trotzdem gegen die SHA-256-Datei des GitHub-Releases geprüft.
    - `SIGN_PFX_PASSWORD`: das PFX-Passwort
 3. Der Workflow „Build & Release“ signiert dann Programm und Setup automatisch.
 
-Lokal: `tools/sign.ps1` (siehe Hilfe im Skript).
+Lokal: `SIGN_PFX_BASE64` und `SIGN_PFX_PASSWORD` setzen, dann `cargo xtask sign` vor
+`cargo xtask package`. Die Setup-Datei ist eine Kopie des signierten Programms.
 
 ## Optionen
 
@@ -20,7 +21,7 @@ Preise und Bedingungen ändern sich; vor einer Entscheidung beim Anbieter prüfe
 
 | Option | Hinweis |
 |---|---|
-| Azure Trusted Signing | Monatliches Abo, Identitätsprüfung nötig. Eigene GitHub-Action statt `sign.ps1`. |
+| Azure Trusted Signing | Monatliches Abo, Identitätsprüfung nötig. Eigene GitHub-Action statt `cargo xtask sign`. |
 | SignPath Foundation | Kostenlos für Open Source nach Bewerbung. |
 | OV-/EV-Zertifikat | Jährlich; Schlüssel liegt auf Token oder Cloud-HSM. |
 | Selbstsigniert | Nur für eigene PCs sinnvoll. |

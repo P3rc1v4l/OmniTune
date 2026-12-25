@@ -205,6 +205,8 @@ fn write(dir: &Path, text: &str) -> io::Result<()> {
 
 /// Closes every folder above `root` (not the drive itself) against being renamed or replaced.
 pub(super) fn protect_parents(root: &Path, log: &mut dyn FnMut(&str)) -> io::Result<()> {
+    // Missing folders are made first: a new one inherits what the drive allows and needs closing too.
+    std::fs::create_dir_all(root.parent().ok_or_else(|| io::Error::other("no parent folder"))?)?;
     for dir in root.ancestors().skip(1).filter(|d| d.parent().is_some() && d.is_dir()) {
         let rights = read(dir)?;
         if !rights.aces.iter().any(open) && trusted_owner(&rights.owner) {
@@ -228,7 +230,6 @@ pub(super) fn protect_parents(root: &Path, log: &mut dyn FnMut(&str)) -> io::Res
 /// The chosen folder: programs and data for administrators, a folder of its own for this account.
 pub(super) fn prepare_root(root: &Path) -> io::Result<()> {
     const BASE: &str = "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
-    std::fs::create_dir_all(root.parent().ok_or_else(|| io::Error::other("no parent folder"))?)?;
     if !root.is_dir() {
         std::fs::create_dir(root)?;
     }

@@ -205,8 +205,17 @@ pub fn run() -> Result<(), String> {
     t.check(parent.join("sibling.txt").is_file(), "neighbours untouched");
     t.check(LOCAL_MACHINE.open(r"SOFTWARE\OmniTune").and_then(|k| k.get_string("Root")).is_err(), "location record removed");
 
+    println!("---- a chosen folder whose parents do not exist yet");
+    let deep = base.join(r"New\Deeper");
+    let ok = t.script(&staged_copy(&zip, &staged)?, &["-Target", &deep.to_string_lossy()]);
+    let exe_there = deep.join(r"OmniTune\app\OmniTune.exe");
+    let may = Command::new(&exe_there).arg("--check-install").status().is_ok_and(|s| s.success());
+    t.check(ok && may, "new parent folders are protected and the copy may elevate");
+    t.uninstall();
+
     println!("---- 3.2.0 in a chosen folder, then its own self update");
     let second = base.join("Second");
+    fs::create_dir_all(&second).map_err(|e| e.to_string())?;
     let ok = t.script(&old, &["-Target", &second.to_string_lossy()]);
     t.check(ok && second.join(r"OmniTune\app\OmniTune.exe").is_file(), "3.2.0 installed in a chosen folder");
     let ok = t.script(&staged_copy(&zip, &staged)?, &[]);

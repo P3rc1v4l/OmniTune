@@ -6,8 +6,11 @@
 [CmdletBinding()]
 param([switch]$NoLaunch, [switch]$Quiet, [string]$Target, [switch]$Unattended)
 
+# First of all: an elevated PowerShell must not load modules from folders a normal user can write
+# to (Documents comes first by default).
+$env:PSModulePath = "$PSHOME\Modules"
 $exe = [IO.Path]::Combine($PSScriptRoot, 'OmniTune.exe')
-$info = New-Object Diagnostics.ProcessStartInfo
+$info = [Diagnostics.ProcessStartInfo]::new()
 $info.FileName = $exe
 $info.UseShellExecute = $false
 $list = '--install'
