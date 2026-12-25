@@ -115,7 +115,7 @@ pub fn run() -> Result<(), String> {
     let ok = t.script(&old, &[]);
     t.check(ok && t.installed_version() == "3.2.0", "3.2.0 installed");
     let machine = data.join("machine.json");
-    fs::write(&machine, r#"{"excluded":["winget|Mozilla.Firefox"],"schedule":{"cleanup":["temp-user"],"install_updates":false}}"#)
+    fs::write(&machine, r#"{"excluded":["winget|Mozilla.Firefox"],"schedule":{"frequency":"Weekly","cleanup":["temp-user"],"install_updates":false}}"#)
         .map_err(|e| e.to_string())?;
     unzip(&zip, &staged)?;
     let ok = t.script(&staged, &[]);
